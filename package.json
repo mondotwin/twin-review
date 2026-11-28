@@ -2,7 +2,7 @@
   "name": "twin-review",
   "displayName": "Twin Review",
   "description": "Review a set of changes: the file tree, the symbols that changed in each file, and the diff on click. Driven by a CLI an agent can run.",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "publisher": "mondotwin",
   "engines": {
     "vscode": "^1.85.0",
@@ -100,54 +100,117 @@
       {
         "command": "twinReview.openUnchanged",
         "title": "Open"
+      },
+      {
+        "command": "twinReview.level1",
+        "title": "L1"
+      },
+      {
+        "command": "twinReview.level2",
+        "title": "L2"
+      },
+      {
+        "command": "twinReview.level3",
+        "title": "L3"
+      },
+      {
+        "command": "twinReview.level4",
+        "title": "L4"
+      },
+      {
+        "command": "twinReview.level5",
+        "title": "L5"
+      },
+      {
+        "command": "twinReview.levelAll",
+        "title": "Twin Review: Open Every Folder That Holds Changes",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "twinReview.levelUp",
+        "title": "Twin Review: Open One More Level"
+      },
+      {
+        "command": "twinReview.levelDown",
+        "title": "Twin Review: Close One Level"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "twinReview.hideUnchanged",
-          "when": "view == twinReview.changes && twinReview.unchanged",
+          "command": "twinReview.level1",
+          "when": "view == twinReview.changes",
           "group": "navigation@1"
         },
         {
-          "command": "twinReview.showUnchanged",
-          "when": "view == twinReview.changes && !twinReview.unchanged",
-          "group": "navigation@1"
-        },
-        {
-          "command": "twinReview.onlyAdded",
+          "command": "twinReview.level2",
           "when": "view == twinReview.changes",
           "group": "navigation@2"
         },
         {
-          "command": "twinReview.filter",
+          "command": "twinReview.level3",
           "when": "view == twinReview.changes",
           "group": "navigation@3"
         },
         {
-          "command": "twinReview.openAll",
+          "command": "twinReview.level4",
           "when": "view == twinReview.changes",
           "group": "navigation@4"
         },
         {
-          "command": "twinReview.refresh",
+          "command": "twinReview.levelAll",
           "when": "view == twinReview.changes",
           "group": "navigation@5"
         },
         {
+          "command": "twinReview.hideUnchanged",
+          "when": "view == twinReview.changes && twinReview.unchanged",
+          "group": "navigation@6"
+        },
+        {
+          "command": "twinReview.showUnchanged",
+          "when": "view == twinReview.changes && !twinReview.unchanged",
+          "group": "navigation@6"
+        },
+        {
+          "command": "twinReview.onlyAdded",
+          "when": "view == twinReview.changes",
+          "group": "navigation@7"
+        },
+        {
+          "command": "twinReview.level5",
+          "when": "view == twinReview.changes",
+          "group": "1_levels@1"
+        },
+        {
+          "command": "twinReview.filter",
+          "when": "view == twinReview.changes",
+          "group": "2_filter@1"
+        },
+        {
           "command": "twinReview.showEverything",
           "when": "view == twinReview.changes",
-          "group": "1_filter@1"
+          "group": "2_filter@2"
+        },
+        {
+          "command": "twinReview.openAll",
+          "when": "view == twinReview.changes",
+          "group": "3_review@1"
         },
         {
           "command": "twinReview.compare",
           "when": "view == twinReview.changes",
-          "group": "2_review@1"
+          "group": "3_review@2"
+        },
+        {
+          "command": "twinReview.refresh",
+          "when": "view == twinReview.changes",
+          "group": "3_review@3"
         },
         {
           "command": "twinReview.clear",
           "when": "view == twinReview.changes",
-          "group": "2_review@2"
+          "group": "3_review@4"
         }
       ],
       "view/item/context": [
@@ -164,6 +227,26 @@
         },
         {
           "command": "twinReview.openUnchanged",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.level1",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.level2",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.level3",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.level4",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.level5",
           "when": "false"
         }
       ]

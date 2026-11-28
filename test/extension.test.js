@@ -77,7 +77,7 @@ test('the panel: whole tree, tags, symbols, filters', async () => {
   const rows = (node, depth = 0) => review.getChildren(node).flatMap((n) => {
     const item = review.getTreeItem(n);
     const tag = item.resourceUri && item.resourceUri.scheme === 'twinreview-tree' ? item.resourceUri.query : '';
-    return [`${'  '.repeat(depth)}${item.label}${tag && tag !== 'dir' ? ` [${tag}]` : ''}${n.type === 'symbol' ? ` (${item.description})` : ''}`,
+    return [`${'  '.repeat(depth)}${item.label}${tag && !tag.startsWith('dir') ? ` [${tag}]` : ''}${n.type === 'symbol' ? ` (${item.description})` : ''}`,
             ...rows(n, depth + 1)];
   });
   assert.deepStrictEqual(rows(), [
@@ -113,7 +113,33 @@ test('the panel: whole tree, tags, symbols, filters', async () => {
   const tags = (q) => registered.decorations.provideFileDecoration({ scheme: 'twinreview-tree', query: q });
   assert.strictEqual(tags('A').badge, 'A');
   assert.strictEqual(tags('U').badge, undefined);
-  assert.strictEqual(tags('dir'), undefined);
+  assert.deepStrictEqual([tags('dir:A:2').badge, tags('dir:A:2').color.id], ['2', 'gitDecoration.addedResourceForeground']);
+
+  // Levels: closed at first, then one level at a time, only along the folders that hold changes.
+  const fold = () => {
+    const seen = {};
+    (function walk(node) {
+      for (const n of review.getChildren(node)) {
+        if (n.type === 'symbol') continue;
+        const item = review.getTreeItem(n);
+        seen[n.type === 'dir' ? n.path : n.file.path] = ['none', 'closed', 'open'][item.collapsibleState];
+        walk(n);
+      }
+    })();
+    return seen;
+  };
+  assert.strictEqual(review.level, 1);
+  assert.deepStrictEqual([fold().app, fold()['app/core'], fold().docs], ['closed', 'closed', 'closed']);
+  registered['twinReview.level2']();
+  assert.deepStrictEqual([fold().app, fold()['app/core'], fold().docs, fold().old], ['open', 'closed', 'closed', 'open']);
+  registered['twinReview.level3']();
+  assert.deepStrictEqual([fold()['app/core'], fold()['app/core/store.py']], ['open', 'closed']);
+  registered['twinReview.levelAll']();
+  assert.deepStrictEqual([fold()['app/core/store.py'], fold().docs, fold()['app/core/keep.py']], ['open', 'closed', 'none']);
+  assert.match(view.description, /all levels/);
+  const app = review.getTreeItem(review.getChildren()[0]);
+  assert.strictEqual(app.resourceUri.query, 'dir:M:2');
+  assert.strictEqual(app.description, undefined);
 
   const written = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   assert.deepStrictEqual(written.files.map((f) => `${f.status} ${f.path}`), ['M app/core/store.py', 'A app/new/fresh.py', 'D old/gone.py']);

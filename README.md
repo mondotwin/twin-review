@@ -1,8 +1,16 @@
 # Twin Review
 
 Review a set of changes in VS Code: the file tree on the left, under each file the functions
-and classes that were added, changed or removed, and the diff when you click one. The whole tree is there, changed files tagged `A`, `M`
-or `D`, with filters to hide what did not change or to see only what was added.
+and classes that were added, changed or removed, and the diff when you click one.
+
+We find our way around a code base by its file tree, so the review starts there:
+
+- The whole tree, closed, with the folders that hold changes coloured (green: only new files,
+  red: only removed ones, yellow: changes) and the number of changed files beside them.
+- `L1` `L2` `L3` `L4` open the tree one level at a time, only along the folders that hold
+  changes. One more button opens them all.
+- Changed files are tagged `A`, `M` or `D`. Filters hide what did not change, or show only what
+  was added.
 
 It is driven from a terminal, so an agent can show you its work:
 

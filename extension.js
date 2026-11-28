@@ -64,11 +64,12 @@ class Review {
     this.request = null;        // { id, repo, base, head, baseLabel, headLabel, title }
     this.files = [];
     this.loadId = 0;
+    this.level = 1;             // how deep the tree is open: 1 = top-level names only
     this.filter = context.workspaceState.get('twinReview.filter') || tr.ALL.slice();
     vscode.commands.executeCommand('setContext', 'twinReview.unchanged', this.filter.includes('U'));
     this._change = new vscode.EventEmitter();
     this.onDidChangeTreeData = this._change.event;
-    this.view = vscode.window.createTreeView('twinReview.changes', { treeDataProvider: this, showCollapseAll: true });
+    this.view = vscode.window.createTreeView('twinReview.changes', { treeDataProvider: this });
     context.subscriptions.push(this.view, this._change);
   }
 
@@ -89,6 +90,7 @@ class Review {
     let all = [];
     try { all = await g.listFiles(repo, head); } catch { /* the changed files alone, then */ }
     this.loadId++;
+    this.level = 1;             // every review starts closed: the top-level names, coloured where something changed
     this.tree = tr.buildTree(all, this.files);
     this.nodeOf = this.tree.fileNodes;
     this.view.badge = this.files.length ? { value: this.files.length, tooltip: `${this.files.length} files changed` } : undefined;
@@ -161,7 +163,7 @@ class Review {
     if (!this.request) { this.view.description = undefined; this.view.message = undefined; return; }
     const on = tr.ALL.filter((c) => this.filter.includes(c));
     const only = on.length === tr.ALL.length ? '' : `  ·  ${on.map((c) => FILTER_WORD[c]).join(', ') || 'nothing'} only`;
-    this.view.description = `${this.request.baseLabel} → ${this.request.headLabel}${only}`;
+    this.view.description = `${this.request.baseLabel} → ${this.request.headLabel}${only}  ·  ${this.level >= 99 ? 'all levels' : 'level ' + this.level}`;
     const n = this.tree ? this.tree.root.n : { A: 0, M: 0, D: 0, U: 0 };
     this.view.message = !this.files.length ? 'No difference between the two sides.'
       : !tr.shown(this.tree.root, this.filter) ? 'Nothing matches the filter.'
@@ -172,6 +174,13 @@ class Review {
     this.filter = tr.ALL.filter((c) => filter.includes(c));
     this.context.workspaceState.update('twinReview.filter', this.filter);
     vscode.commands.executeCommand('setContext', 'twinReview.unchanged', this.filter.includes('U'));
+    this.describe();
+    this._change.fire();
+  }
+
+  // ---- levels: open the tree one level at a time, only along the folders that hold changes
+  setLevel(level) {
+    this.level = Math.max(1, level);
     this.describe();
     this._change.fire();
   }
@@ -195,30 +204,38 @@ class Review {
   // ---- the tree: every file of the side under review; changed ones tagged, with their symbols
   getChildren(node) {
     if (!this.tree) return [];
-    if (!node) return tr.children(this.tree.root, this.filter);
-    if (node.type === 'dir') return tr.children(node, this.filter);
+    if (!node || node.type === 'dir') {
+      const list = tr.children(node || this.tree.root, this.filter);
+      for (const child of list) child.depth = node ? node.depth + 1 : 1;
+      return list;
+    }
     if (node.type === 'file') return (node.file.symbols || []).map((s) => ({ type: 'symbol', file: node.file, symbol: s }));
     return [];
   }
 
   getTreeItem(node) {
-    const key = `${this.loadId}:${this.filter.join('')}`;      // a new load or filter starts from a fresh fold state
+    // A new load, filter or level gives every row a new id, so VS Code takes the fold state from here.
+    const key = `${this.loadId}:${this.filter.join('')}:${this.level}`;
+    const open = (node.depth || 1) < this.level;
     if (node.type === 'dir') {
       const changed = node.n.A + node.n.M + node.n.D;
       const item = new vscode.TreeItem(node.label,
-        changed ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        changed && open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
       item.id = `${key}:d:${node.path}`;
       item.iconPath = vscode.ThemeIcon.Folder;
-      item.resourceUri = vscode.Uri.from({ scheme: TREE, path: '/' + node.path, query: changed ? 'dir' : 'U' });
-      item.description = [node.n.A && `${node.n.A} added`, node.n.M && `${node.n.M} changed`, node.n.D && `${node.n.D} removed`]
-        .filter(Boolean).join(' · ');
+      // The folder's colour says what it holds: only new files, only removed ones, or changes.
+      const colour = !changed ? 'U' : node.n.A === changed ? 'A' : node.n.D === changed ? 'D' : 'M';
+      item.resourceUri = vscode.Uri.from({ scheme: TREE, path: '/' + node.path, query: changed ? `dir:${colour}:${changed}` : 'U' });
+      item.tooltip = changed
+        ? `${node.path}\n` + [node.n.A && `${node.n.A} added`, node.n.M && `${node.n.M} changed`, node.n.D && `${node.n.D} removed`].filter(Boolean).join(' · ')
+        : `${node.path}\nnothing changed here`;
       return item;
     }
     if (node.type === 'file') {
       const f = node.file;
       const has = f.symbols && f.symbols.length;
       const item = new vscode.TreeItem(node.name,
-        has ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+        !has ? vscode.TreeItemCollapsibleState.None : open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
       item.id = `${key}:f:${f.path}`;
       item.resourceUri = vscode.Uri.from({ scheme: TREE, path: '/' + f.path, query: node.cat });
       if (node.cat === 'U') {
@@ -300,8 +317,12 @@ async function activate(context) {
     provideFileDecoration(uri) {
       if (uri.scheme !== TREE) return undefined;
       const c = uri.query;
-      if (c === 'dir') return undefined;
       if (c === 'U') return { color: new vscode.ThemeColor(TAG_COLOR.U) };
+      if (c.startsWith('dir:')) {
+        const [, colour, count] = c.split(':');
+        return { badge: Number(count) > 99 ? '●' : count, tooltip: `${count} file(s) ${colour === 'A' ? 'added' : colour === 'D' ? 'removed' : 'changed'} in here`,
+                 color: new vscode.ThemeColor(TAG_COLOR[colour]) };
+      }
       return { badge: c, tooltip: FILTER_WORD[c], color: new vscode.ThemeColor(TAG_COLOR[c]) };
     },
   }));
@@ -345,6 +366,10 @@ async function activate(context) {
   reg('twinReview.openAll', () => review.openAll());
   reg('twinReview.openUnchanged', (f) => review.openUnchanged(f));
   reg('twinReview.filter', () => review.pickFilter());
+  for (const n of [1, 2, 3, 4, 5]) reg(`twinReview.level${n}`, () => review.setLevel(n));
+  reg('twinReview.levelAll', () => review.setLevel(99));
+  reg('twinReview.levelUp', () => review.setLevel(Math.min(review.level, 20) + 1));
+  reg('twinReview.levelDown', () => review.setLevel(Math.min(review.level, 20) - 1));
   reg('twinReview.hideUnchanged', () => review.setFilter(review.filter.filter((c) => c !== 'U')));
   reg('twinReview.showUnchanged', () => review.setFilter([...review.filter, 'U']));
   reg('twinReview.onlyAdded', () => review.setFilter(['A']));
