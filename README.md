@@ -69,3 +69,7 @@ with `twin-review HEAD~1..HEAD` in a repository they have open in VS Code.
 ## Tests
 
     npm test
+
+## Licence
+
+Free and open source, under the MIT licence. Use it, change it, ship it.

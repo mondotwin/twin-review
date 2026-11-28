@@ -34,7 +34,7 @@ say "1/3 the VS Code extension"
 VSIX="$(mktemp -d)/twin-review.vsix"
 if ! curl -fsSL -o "$VSIX" "$REPO/releases/latest/download/twin-review.vsix"; then
   say "    no release file reachable: packaging from the code instead"
-  (cd "$DIR" && npx --yes @vscode/vsce package --skip-license -o "$VSIX" >/dev/null)
+  (cd "$DIR" && npx --yes @vscode/vsce package -o "$VSIX" >/dev/null)
 fi
 "$CODE" --install-extension "$VSIX" --force >/dev/null 2>&1 || die "VS Code refused the extension file."
 

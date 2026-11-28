@@ -2,7 +2,7 @@
   "name": "twin-review",
   "displayName": "Twin Review",
   "description": "Review a set of changes: the file tree, the symbols that changed in each file, and the diff on click. Driven by a CLI an agent can run.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "mondotwin",
   "engines": {
     "vscode": "^1.85.0",
@@ -255,5 +255,6 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/mondotwin/twin-review.git"
-  }
+  },
+  "license": "MIT"
 }
