@@ -28,32 +28,35 @@ it knows what you are looking at.
 
 ## Install
 
-The extension (download `twin-review-*.vsix` from the [latest release](https://github.com/mondotwin/twin-review/releases/latest)):
+The simple way: paste this into Claude Code.
 
-    code --install-extension twin-review-0.2.1.vsix
+    Set up https://github.com/mondotwin/twin-review for me
 
-The command (needs Node 18 or later):
+Or run the installer yourself:
 
+    curl -fsSL https://raw.githubusercontent.com/mondotwin/twin-review/main/install.sh | bash
+
+It installs three things: the VS Code extension, the `twin-review` command and the Claude Code
+skill. It needs git, Node 18 or later and VS Code's `code` command.
+
+Afterwards:
+
+- A VS Code window that was already open needs one reload (Cmd+Shift+P, "Developer: Reload Window").
+- If VS Code asks whether you trust a folder, say yes: the panel does not run in Restricted Mode.
+
+### For an agent asked to set this up
+
+Clone this repository and run `./install.sh` (or the curl line above). Do not install the parts
+by hand. Then tell the person the two "afterwards" points, and offer to show the last commit
+with `twin-review HEAD~1..HEAD` in a repository they have open in VS Code.
+
+### By hand
+
+    code --install-extension twin-review.vsix      # from the latest release
     npm install -g github:mondotwin/twin-review
-
-A window that was open before the install needs "Developer: Reload Window" once.
-
-## With Claude Code
-
-The repository carries a skill, so Claude Code runs the command when you say "show me your
-changes" or "let me review what you did". Install it for yourself:
-
     mkdir -p ~/.claude/skills/twin-review
     curl -fsSL https://raw.githubusercontent.com/mondotwin/twin-review/main/skill/twin-review/SKILL.md \
       -o ~/.claude/skills/twin-review/SKILL.md
-
-or for one project, the same file under `.claude/skills/twin-review/` in that repository.
-
-## From a checkout
-
-    npx @vscode/vsce package --allow-missing-repository --skip-license
-    code --install-extension twin-review-*.vsix
-    ln -sf "$PWD/bin/twin-review.js" ~/.local/bin/twin-review
 
 ## Tests
 

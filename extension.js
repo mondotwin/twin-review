@@ -41,7 +41,7 @@ function emptyUri(file) {
 
 function fromDocumentSymbols(list) {
   return (list || []).filter((s) => s.range).map((s) => ({
-    name: s.name, kind: KIND[s.kind] || 'other', start: s.range.start.line, end: s.range.end.line,
+    name: s.name, kind: / callback$/.test(s.name) || /^</.test(s.name) ? 'other' : KIND[s.kind] || 'other', start: s.range.start.line, end: s.range.end.line,
     children: fromDocumentSymbols(s.children),
   }));
 }

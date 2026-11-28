@@ -28,6 +28,6 @@ Rules:
   two or three lines what to look at first; do not paste it back whole.
 - If it fails with "VS Code did not answer", say so and give its message; do not fall back to
   pasting a diff unless the user asks.
-- If the command is not found, it is not installed on this machine: say so and point to
-  https://github.com/mondotwin/twin-review (the extension from its releases, the command with
-  `npm install -g github:mondotwin/twin-review`). Do not install it without being asked.
+- If the command is not found, it is not installed on this machine: say so and offer to install
+  it with `curl -fsSL https://raw.githubusercontent.com/mondotwin/twin-review/main/install.sh | bash`.
+  Do not install it without being asked.

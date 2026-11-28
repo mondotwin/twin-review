@@ -114,8 +114,10 @@ async function main() {
   if (!state && opt.open) { code(); state = await shown(45000); }        // no window had the repository open
   else if (state && opt.open && process.env.TERM_PROGRAM !== 'vscode') code();     // bring it to the front
   if (!state) {
-    fail('VS Code did not answer. Is the Twin Review extension installed, and this repository open in a window? ' +
-         'A window opened before the extension was installed needs "Developer: Reload Window" once.', 3);
+    fail('VS Code did not answer. Three things to check: the Twin Review extension is installed; ' +
+         'a window opened before it was installed has been reloaded ("Developer: Reload Window"); ' +
+         'and VS Code trusts this folder (the panel does not run in Restricted Mode: answer yes to the trust question, ' +
+         'or "Workspaces: Manage Workspace Trust").', 3);
   }
   if (state.error) fail(state.error, 1);
   if (opt.json) { process.stdout.write(JSON.stringify(state, null, 1) + '\n'); return; }

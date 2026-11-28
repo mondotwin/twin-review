@@ -3,3 +3,4 @@ skill/
 .gitignore
 *.vsix
 launch/
+install.sh
