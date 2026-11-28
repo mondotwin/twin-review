@@ -131,10 +131,11 @@ class Review {
     }
     if (!symbols) { symbols = []; f.source = 'none'; }
     if (f.status === 'A') { f.symbols = sym.changedSymbols(symbols, hunks, text, { newFile: true }); return; }
-    const oldOutline = sym.outline(await g.readSide(repo, base, f.oldPath || f.path), f.oldPath || f.path);
+    const oldText = await g.readSide(repo, base, f.oldPath || f.path);
+    const oldOutline = sym.outline(oldText, f.oldPath || f.path);
     // Old names are only known where the built-in outline reads the language.
     const oldNames = oldOutline.length ? sym.simpleNames(oldOutline) : null;
-    const out = sym.changedSymbols(symbols, hunks, text, { oldNames });
+    const out = sym.changedSymbols(symbols, hunks, text, { oldNames, oldText });
     out.push(...sym.removedSymbols(oldOutline, sym.outline(text, f.path), hunks));
     out.sort((a, b) => a.line - b.line);
     f.symbols = out;

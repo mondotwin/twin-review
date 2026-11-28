@@ -30,7 +30,7 @@ it knows what you are looking at.
 
 The extension (download `twin-review-*.vsix` from the [latest release](https://github.com/mondotwin/twin-review/releases/latest)):
 
-    code --install-extension twin-review-0.2.0.vsix
+    code --install-extension twin-review-0.2.1.vsix
 
 The command (needs Node 18 or later):
 

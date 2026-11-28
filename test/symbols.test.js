@@ -125,3 +125,12 @@ test('the whole tree: counts per folder, filters, single-folder chains as one ro
   assert.deepStrictEqual(children(root, ['M']).map(row), ['a/b/c/']);
   assert.deepStrictEqual(children(root, ['A', 'M', 'D']).map(row), ['a/', 'gone/']);
 });
+
+test('a removed import is the imports row; removed comments are no row', () => {
+  const oldText = 'import os\nfrom a import b\n# note\n\ndef f():\n    return 1\n';
+  const text = 'import os\n\ndef f():\n    return 1\n';
+  const got = changedSymbols(outline(text, 'a.py'), [{ oldStart: 2, oldCount: 2, newStart: 1, newCount: 0 }], text, { oldText });
+  assert.deepStrictEqual(names(got), ['D imports']);
+  const onlyNote = changedSymbols(outline(text, 'a.py'), [{ oldStart: 3, oldCount: 1, newStart: 1, newCount: 0 }], text, { oldText });
+  assert.deepStrictEqual(names(onlyNote), []);
+});
