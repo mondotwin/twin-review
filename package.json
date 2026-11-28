@@ -1,0 +1,176 @@
+{
+  "name": "twin-review",
+  "displayName": "Twin Review",
+  "description": "Review a set of changes: the file tree, the symbols that changed in each file, and the diff on click. Driven by a CLI an agent can run.",
+  "version": "0.2.0",
+  "publisher": "mondotwin",
+  "engines": {
+    "vscode": "^1.85.0",
+    "node": ">=18"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "bin": {
+    "twin-review": "./bin/twin-review.js"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "twinReview",
+          "title": "Twin Review",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "twinReview": [
+        {
+          "id": "twinReview.changes",
+          "name": "Changes"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "twinReview.changes",
+        "contents": "No review loaded.\n\nRun `twin-review` in a terminal of this repository, or ask your agent to show its changes.\n\n[Compare...](command:twinReview.compare)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "twinReview.compare",
+        "title": "Twin Review: Compare...",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "twinReview.refresh",
+        "title": "Twin Review: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "twinReview.openAll",
+        "title": "Twin Review: Open All Changes",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "twinReview.clear",
+        "title": "Twin Review: Clear",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "twinReview.openFile",
+        "title": "Open File",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "twinReview.filter",
+        "title": "Twin Review: Filter Files...",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "twinReview.hideUnchanged",
+        "title": "Twin Review: Hide Unchanged Files",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "twinReview.showUnchanged",
+        "title": "Twin Review: Show Unchanged Files",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "twinReview.onlyAdded",
+        "title": "Twin Review: Only Added Files",
+        "icon": "$(diff-added)"
+      },
+      {
+        "command": "twinReview.showEverything",
+        "title": "Twin Review: Show Every File",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "twinReview.openUnchanged",
+        "title": "Open"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "twinReview.hideUnchanged",
+          "when": "view == twinReview.changes && twinReview.unchanged",
+          "group": "navigation@1"
+        },
+        {
+          "command": "twinReview.showUnchanged",
+          "when": "view == twinReview.changes && !twinReview.unchanged",
+          "group": "navigation@1"
+        },
+        {
+          "command": "twinReview.onlyAdded",
+          "when": "view == twinReview.changes",
+          "group": "navigation@2"
+        },
+        {
+          "command": "twinReview.filter",
+          "when": "view == twinReview.changes",
+          "group": "navigation@3"
+        },
+        {
+          "command": "twinReview.openAll",
+          "when": "view == twinReview.changes",
+          "group": "navigation@4"
+        },
+        {
+          "command": "twinReview.refresh",
+          "when": "view == twinReview.changes",
+          "group": "navigation@5"
+        },
+        {
+          "command": "twinReview.showEverything",
+          "when": "view == twinReview.changes",
+          "group": "1_filter@1"
+        },
+        {
+          "command": "twinReview.compare",
+          "when": "view == twinReview.changes",
+          "group": "2_review@1"
+        },
+        {
+          "command": "twinReview.clear",
+          "when": "view == twinReview.changes",
+          "group": "2_review@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "twinReview.openFile",
+          "when": "view == twinReview.changes && viewItem == file",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "twinReview.openFile",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.openUnchanged",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mondotwin/twin-review.git"
+  }
+}
