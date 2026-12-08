@@ -7,13 +7,12 @@ repository's file tree, with the functions and classes that were added, changed 
 each file, and the diff when you click one.
 
 <p align="center">
-  <a href="https://github.com/mondotwin/twin-review/releases/download/v0.4.0/twin-review-demo.mp4">
-    <img src="docs/demo.gif" width="480"
-         alt="Twin Review in VS Code: Claude Code is asked to show what changed, the file tree opens level by level, a click on a changed function shows its diff, and three named reviews from three worktrees share one window">
-  </a>
+  <img src="docs/demo.gif" width="480"
+       alt="Twin Review in VS Code: Claude Code is asked to show what changed, the file tree opens level by level, a click on a changed function shows its diff, and three named reviews from three worktrees share one window">
 </p>
 
-<p align="center"><sub>46 seconds. Click for the video in full quality.</sub></p>
+<p align="center"><sub>46 seconds. The same video in full quality:
+<a href="https://github.com/mondotwin/twin-review/releases/download/v0.4.0/twin-review-demo.mp4">download the MP4</a>.</sub></p>
 
 ## Install
 
