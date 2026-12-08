@@ -32,7 +32,8 @@ repository if there is one, otherwise the one last used. The same name in the sa
 replaces the review of that name. VS Code is started only when no window is open.
 `;
 
-const NO_ANSWER = 'VS Code did not answer. Three things to check: the Twin Review extension is installed; ' +
+const NO_ANSWER = 'VS Code did not answer. Three things to check: the Twin Review extension is installed, ' +
+  `in this command's version (${require('../package.json').version}; running the installer again updates both); ` +
   'a window opened before it was installed or updated has been reloaded ("Developer: Reload Window"); ' +
   'and VS Code trusts the folder it has open (the panel does not run in Restricted Mode: answer yes to the trust question, ' +
   'or "Workspaces: Manage Workspace Trust").';

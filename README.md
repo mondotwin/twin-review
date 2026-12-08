@@ -71,6 +71,16 @@ Afterwards:
 - A VS Code window that was already open needs one reload (Cmd+Shift+P, "Developer: Reload Window").
 - If VS Code asks whether you trust a folder, say yes: the panel does not run in Restricted Mode.
 
+## Update
+
+Run the installer again, the same line as above. It brings the command, the extension and the
+skill to the latest version together. Then reload each open VS Code window once (Cmd+Shift+P,
+"Developer: Reload Window"): a window keeps the old extension until it is reloaded.
+
+The command and the extension must be of the same version. Since 0.4.0 they talk in a new way,
+so a new command gets no answer from a window still on 0.3: `twin-review` says "VS Code did not
+answer" until the window is reloaded.
+
 ### For an agent asked to set this up
 
 Clone this repository and run `./install.sh` (or the curl line above). Do not install the parts
