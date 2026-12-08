@@ -21,15 +21,34 @@ It is driven from a terminal, so an agent can show you its work:
     twin-review mark            # at the start of a piece of work
     twin-review --since-mark    # everything since, committed or not
 
+    twin-review main...HEAD --name "retry queue"      # a few words: the review's name in the list
+
 The command prints what the panel shows (files, symbols, line numbers), so the agent that ran
 it knows what you are looking at.
 
+## Many reviews, one window
+
+Agents ask for many reviews, of many repositories and worktrees. They all arrive in a window you
+already have open, and none opens another:
+
+- Above the tree, **Reviews** lists the reviews this window was asked for, by name, the newest
+  first. Click one to put it on show; the cross closes it.
+- The line above the tree names the review on show and its two sides. Each review keeps the
+  level its tree was left at.
+- A review asked again under the same name, in the same repository, replaces the one of that
+  name. Without `--name` the two sides are the name.
+- The window asked is the one that has the repository open if there is one, otherwise the one you
+  used last. VS Code is started only when no window is open.
+- The list lives in the window's memory. Closing the window loses it; asking again brings a
+  review back.
+
 ## How it works
 
-- The CLI resolves the two sides with git and writes a small request file in the repository's
-  git directory (`.git/twin-review/request.json`).
-- The extension, in the window that has the repository open, sees the file, loads the changes
-  and answers in `state.json` beside it. No link to click, no prompt.
+- Every window that runs the extension keeps a small folder of its own under
+  `~/.local/state/twin-review/windows/`, which says what the window has open and when it last had
+  the focus.
+- The CLI resolves the two sides with git, picks a window and drops a request file in its folder.
+  The window loads the changes and answers in a file beside it. No link to click, no prompt.
 - Symbols come from the language server when the file on disk is the version under review, and
   from a small built-in outline otherwise (Python, JavaScript and TypeScript, Go, Rust, shell,
   YAML, Markdown). The file's tooltip says which.

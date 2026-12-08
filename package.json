@@ -2,7 +2,7 @@
   "name": "twin-review",
   "displayName": "Twin Review",
   "description": "Review a set of changes: the file tree, the symbols that changed in each file, and the diff on click. Driven by a CLI an agent can run.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "publisher": "mondotwin",
   "engines": {
     "vscode": "^1.85.0",
@@ -35,15 +35,22 @@
     "views": {
       "twinReview": [
         {
+          "id": "twinReview.reviews",
+          "name": "Reviews",
+          "when": "twinReview.some",
+          "initialSize": 1
+        },
+        {
           "id": "twinReview.changes",
-          "name": "Changes"
+          "name": "Changes",
+          "initialSize": 6
         }
       ]
     },
     "viewsWelcome": [
       {
         "view": "twinReview.changes",
-        "contents": "No review loaded.\n\nRun `twin-review` in a terminal of this repository, or ask your agent to show its changes.\n\n[Compare...](command:twinReview.compare)"
+        "contents": "No review loaded.\n\nRun `twin-review` in a terminal, in any repository, or ask your agent to show its changes.\n\n[Compare...](command:twinReview.compare)"
       }
     ],
     "commands": [
@@ -63,9 +70,18 @@
         "icon": "$(diff-multiple)"
       },
       {
-        "command": "twinReview.clear",
-        "title": "Twin Review: Clear",
+        "command": "twinReview.close",
+        "title": "Twin Review: Close This Review",
+        "icon": "$(close)"
+      },
+      {
+        "command": "twinReview.closeAll",
+        "title": "Twin Review: Close Every Review",
         "icon": "$(clear-all)"
+      },
+      {
+        "command": "twinReview.show",
+        "title": "Show"
       },
       {
         "command": "twinReview.openFile",
@@ -208,15 +224,30 @@
           "group": "3_review@3"
         },
         {
-          "command": "twinReview.clear",
+          "command": "twinReview.close",
           "when": "view == twinReview.changes",
           "group": "3_review@4"
+        },
+        {
+          "command": "twinReview.compare",
+          "when": "view == twinReview.reviews",
+          "group": "navigation@1"
+        },
+        {
+          "command": "twinReview.closeAll",
+          "when": "view == twinReview.reviews",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
         {
           "command": "twinReview.openFile",
           "when": "view == twinReview.changes && viewItem == file",
+          "group": "inline"
+        },
+        {
+          "command": "twinReview.close",
+          "when": "view == twinReview.reviews && viewItem == review",
           "group": "inline"
         }
       ],
@@ -227,6 +258,10 @@
         },
         {
           "command": "twinReview.openUnchanged",
+          "when": "false"
+        },
+        {
+          "command": "twinReview.show",
           "when": "false"
         },
         {

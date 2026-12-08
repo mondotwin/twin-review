@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 // twin-review: show a set of changes in VS Code's Twin Review panel.
-// It resolves the two sides with git, leaves a request in the repository's git directory,
-// and waits for the extension to say what it showed.
+// It resolves the two sides with git, asks a VS Code window that is already open to show them
+// (lib/door.js), and waits for the window to say what it showed.
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 const g = require('../lib/git');
+const door = require('../lib/door');
 
 const USAGE = `usage: twin-review [what] [options]
 
@@ -20,11 +21,21 @@ const USAGE = `usage: twin-review [what] [options]
   twin-review --since-mark    the mark against your files
 
 options:
-  -C <dir>        the repository (default: the current directory)
-  --json          print what the panel shows as JSON
-  --no-wait       do not wait for VS Code
-  --no-open       never start or focus VS Code
+  -n, --name <words>   the review's name in the panel's list: a few words that say what it is
+  -C <dir>             the repository (default: the current directory)
+  --json               print what the panel shows as JSON
+  --no-wait            do not wait for the symbols to be read
+  --no-open            never start or focus VS Code
+
+The review is added to the list of a window that is already open: the one that has the
+repository if there is one, otherwise the one last used. The same name in the same repository
+replaces the review of that name. VS Code is started only when no window is open.
 `;
+
+const NO_ANSWER = 'VS Code did not answer. Three things to check: the Twin Review extension is installed; ' +
+  'a window opened before it was installed or updated has been reloaded ("Developer: Reload Window"); ' +
+  'and VS Code trusts the folder it has open (the panel does not run in Restricted Mode: answer yes to the trust question, ' +
+  'or "Workspaces: Manage Workspace Trust").';
 
 function fail(message, code = 1) { process.stderr.write(`twin-review: ${message}\n`); process.exit(code); }
 
@@ -36,6 +47,8 @@ function resolve(repo, ref) {
   catch { fail(`"${ref}" is not a commit in this repository`, 2); }
 }
 const short = (repo, sha) => sh(repo, ['rev-parse', '--short', sha]);
+// How a side is called in the panel: as it was typed, a full commit id cut to git's short form.
+const label = (repo, ref) => (/^[0-9a-f]{40}$/.test(ref) ? short(repo, ref) : ref);
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -45,6 +58,7 @@ async function main() {
     const a = argv[i];
     if (a === '-h' || a === '--help') { process.stdout.write(USAGE); return; }
     else if (a === '-C') opt.dir = argv[++i];
+    else if (a === '-n' || a === '--name') opt.name = argv[++i];
     else if (a === '-c' || a === '--commit') opt.commit = argv[++i];
     else if (a === '--json') opt.json = true;
     else if (a === '--no-wait') opt.wait = false;
@@ -81,49 +95,78 @@ async function main() {
   } else if (words[0] && words[0].includes('..')) {
     const three = words[0].includes('...');
     const [a, b] = words[0].split(three ? '...' : '..');
-    baseLabel = a || 'HEAD';
-    base = resolve(repo, baseLabel);
-    if (b) { head = resolve(repo, b); headLabel = b; }
-    if (three && b) { base = sh(repo, ['merge-base', base, head]); baseLabel = `${a || 'HEAD'} (where ${b} left it)`; }
+    base = resolve(repo, a || 'HEAD');
+    baseLabel = label(repo, a || 'HEAD');
+    if (b) { head = resolve(repo, b); headLabel = label(repo, b); }
+    if (three && b) { base = sh(repo, ['merge-base', base, head]); baseLabel = `${baseLabel} (where ${headLabel} left it)`; }
   } else if (words[0]) {
-    base = resolve(repo, words[0]); baseLabel = words[0];
+    base = resolve(repo, words[0]); baseLabel = label(repo, words[0]);
   } else {
     base = resolve(repo, 'HEAD'); baseLabel = 'HEAD';
   }
 
   const id = `${Date.now()}-${process.pid}`;
-  const request = { id, repo, base, head, baseLabel, headLabel };
-  const tmp = path.join(dir, `request.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify(request));
-  fs.renameSync(tmp, path.join(dir, 'request.json'));
+  const name = (opt.name || '').replace(/\s+/g, ' ').trim().slice(0, 60) || `${baseLabel} → ${headLabel}`;
+  const request = { id, name, repo, base, head, baseLabel, headLabel };
 
-  if (!opt.wait) { process.stdout.write(`requested: ${baseLabel} → ${headLabel}\n`); return; }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const run = (command, args) => {
+    try { spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* not on this machine */ }
+  };
+  const pick = () => door.choose(door.windows(), repo);
 
-  const stateFile = path.join(dir, 'state.json');
-  const shown = async (ms) => {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
-      try { const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (s.id === id) return s; } catch { /* not yet */ }
-      await new Promise((r) => setTimeout(r, 150));
+  // VS Code is started only when no window is open, and once. The repository's window is waited
+  // for; another window that came up with it is taken if the repository's own does not follow.
+  let started = false;
+  const start = async () => {
+    if (started || !opt.open) return null;
+    started = true;
+    run('code', [repo]);
+    let win = null, seen = 0;
+    for (const until = Date.now() + 45000; Date.now() < until; await sleep(200)) {
+      win = pick();
+      if (win && door.has(win, repo)) break;
+      if (win && !seen) seen = Date.now();
+      if (seen && Date.now() - seen > 6000) break;
+    }
+    return win;
+  };
+  const answered = async (win, ms, ready) => {
+    for (const until = Date.now() + ms; Date.now() < until; await sleep(100)) {
+      const state = door.answer(win, id);
+      if (state && ready(state)) return state;
     }
     return null;
   };
-  const code = () => { try { spawn('code', [repo], { stdio: 'ignore', detached: true }).unref(); } catch { /* no `code` on PATH */ } };
 
-  let state = await shown(4000);
-  if (!state && opt.open) { code(); state = await shown(45000); }        // no window had the repository open
-  else if (state && opt.open && process.env.TERM_PROGRAM !== 'vscode') code();     // bring it to the front
-  if (!state) {
-    fail('VS Code did not answer. Three things to check: the Twin Review extension is installed; ' +
-         'a window opened before it was installed has been reloaded ("Developer: Reload Window"); ' +
-         'and VS Code trusts this folder (the panel does not run in Restricted Mode: answer yes to the trust question, ' +
-         'or "Workspaces: Manage Workspace Trust").', 3);
+  // A window that does not take the request within a few seconds is not there any more (its
+  // process id is another program's now): it is forgotten and the next one is asked.
+  let win = pick() || await start();
+  let state = null;
+  while (win) {
+    door.ask(win, request);
+    state = await answered(win, 5000, () => true);
+    if (state) break;
+    door.forget(win, id);
+    win = pick() || await start();
   }
+  if (!state) fail(opt.open ? NO_ANSWER : 'no VS Code window with Twin Review is open, and --no-open was given', 3);
+
+  // Bring that window to the front: `code` focuses the window that has the path open.
+  if (opt.open && process.env.TERM_PROGRAM !== 'vscode') {
+    if (win.target) run(win.cli || 'code', [win.target]);
+    else if (process.platform === 'darwin' && win.app) run('open', ['-a', win.app]);
+  }
+  if (!opt.wait) { process.stdout.write(`requested: ${name} (${baseLabel} → ${headLabel})\n`); return; }
+
+  state = await answered(win, 180000, (s) => s.doneAt);
+  if (!state) fail('VS Code shows the review but has not finished reading its symbols.', 3);
+  door.done(win, id);
   if (state.error) fail(state.error, 1);
   if (opt.json) { process.stdout.write(JSON.stringify(state, null, 1) + '\n'); return; }
 
   const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };
-  const out = [`Shown in VS Code (Twin Review): ${state.base} → ${state.head}, ${state.files.length} file(s)`];
+  const out = [`Shown in VS Code (Twin Review) as "${state.name}": ${state.base} → ${state.head}, ${state.files.length} file(s)`];
   for (const f of state.files) {
     const counts = f.adds === null ? 'binary' : `+${f.adds} -${f.dels}`;
     out.push(`  ${f.path}  (${WORD[f.status] || f.status}, ${counts})`);

@@ -5,8 +5,10 @@ description: Use when the user asks to see, show or review changes in VS Code: "
 
 # Twin Review
 
-`twin-review` opens the user's VS Code on a set of changes: the files, the functions and
+`twin-review` shows a set of changes in the user's VS Code: the files, the functions and
 classes changed in each, and the diff on click. Run it in the repository (or pass `-C <dir>`).
+The review is added to a list in a window the user already has open, whatever repository or
+worktree it is of; no new window is opened.
 
 Pick the form that matches what the user asked to see:
 
@@ -21,6 +23,10 @@ Pick the form that matches what the user asked to see:
 
 Rules:
 
+- Name every review with `--name`, in a few words that say what it is: `twin-review main...HEAD
+  --name "retry queue"`. The panel lists the reviews by name and the user switches between them.
+  The same name in the same repository replaces that review, so reuse the name to refresh one
+  and choose a new name to add one beside it.
 - At the start of a task that will change files, run `twin-review mark` once. It records the
   current state without touching the stash, the index or the files.
 - Work in another worktree is reviewed there: `twin-review -C <worktree> ...`.

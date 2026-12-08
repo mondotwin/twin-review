@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const g = require('./lib/git');
+const door = require('./lib/door');
 const sym = require('./lib/symbols');
 const tr = require('./lib/tree');
 
@@ -30,6 +31,8 @@ const COLOR = { A: 'gitDecoration.addedResourceForeground', M: 'gitDecoration.mo
 const TAG_COLOR = { ...COLOR, U: 'descriptionForeground' };
 const FILTER_WORD = { A: 'added', M: 'changed', D: 'removed', U: 'unchanged' };
 const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };
+const KEEP = 40;                     // reviews a window holds; the oldest goes when one more arrives
+const REPLACED = 'replaced by a later request for the same review';
 
 function sideUri(repo, ref, file) {
   if (ref === g.WORKING) return vscode.Uri.file(path.join(repo, file));
@@ -58,62 +61,75 @@ async function providerSymbols(uri, tries) {
   return null;
 }
 
-class Review {
+class Panel {
   constructor(context) {
     this.context = context;
-    this.request = null;        // { id, repo, base, head, baseLabel, headLabel, title }
-    this.files = [];
-    this.loadId = 0;
-    this.level = 1;             // how deep the tree is open: 1 = top-level names only
+    // Every review this window was asked for, newest first. They live in memory: closing the
+    // window loses them, and asking again brings one back.
+    this.reviews = [];          // each { request, files, tree, nodeOf, level, run, loaded }
+    this.on = null;             // the one on show
     this.filter = context.workspaceState.get('twinReview.filter') || tr.ALL.slice();
     vscode.commands.executeCommand('setContext', 'twinReview.unchanged', this.filter.includes('U'));
     this._change = new vscode.EventEmitter();
+    this._listed = new vscode.EventEmitter();
     this.onDidChangeTreeData = this._change.event;
     this.view = vscode.window.createTreeView('twinReview.changes', { treeDataProvider: this });
-    context.subscriptions.push(this.view, this._change);
+    this.list = vscode.window.createTreeView('twinReview.reviews', { treeDataProvider: {
+      onDidChangeTreeData: this._listed.event,
+      getChildren: (row) => (row ? [] : this.reviews),
+      getTreeItem: (r) => this.reviewItem(r),
+    } });
+    context.subscriptions.push(this.view, this.list, this._change, this._listed);
   }
 
   // ---- loading
   async load(request, { focus = true } = {}) {
-    this.request = request;
+    const name = request.name || `${request.baseLabel} → ${request.headLabel}`;
+    request = { ...request, name };
+    // The same name in the same repository is the same review asked again: it keeps its place.
+    let r = this.reviews.find((x) => x.request.id === request.id)
+         || this.reviews.find((x) => x.request.repo === request.repo && x.request.name === name);
+    if (r) r.request = request;
+    else {
+      const tree = tr.buildTree([], []);        // empty until the first load has read the two sides
+      r = { request, files: [], tree, nodeOf: tree.fileNodes, level: 1, run: 0, loaded: false };
+      this.reviews.unshift(r);
+      this.reviews.length = Math.min(this.reviews.length, KEEP);
+    }
+    const run = ++r.run;        // a later load of the same review makes this one stop
     const { repo, base, head } = request;
+    let files;
     try {
-      this.files = await g.listChanges(repo, base, head);
+      files = await g.listChanges(repo, base, head);
     } catch (e) {
-      this.files = [];
+      this.writeState(request, [], e.message);
+      this.close(r);
       vscode.window.showErrorMessage(`Twin Review: ${e.message}`);
-      this.writeState(e.message);
-      this._change.fire();
       return;
     }
-    for (const f of this.files) { f.symbols = null; f.source = null; }
     let all = [];
     try { all = await g.listFiles(repo, head); } catch { /* the changed files alone, then */ }
-    this.loadId++;
-    this.level = 1;             // every review starts closed: the top-level names, coloured where something changed
-    this.tree = tr.buildTree(all, this.files);
-    this.nodeOf = this.tree.fileNodes;
-    this.view.badge = this.files.length ? { value: this.files.length, tooltip: `${this.files.length} files changed` } : undefined;
-    this.describe();
-    this._change.fire();
-    await this.context.workspaceState.update('twinReview.request', request);
-    if (focus) vscode.commands.executeCommand('twinReview.changes.focus');
+    if (run !== r.run) return this.writeState(request, [], REPLACED);
+    for (const f of files) { f.symbols = null; f.source = null; }
+    const tree = tr.buildTree(all, files);
+    Object.assign(r, { files, tree, nodeOf: tree.fileNodes, level: 1, loaded: true });   // every review starts closed
+    this.show(r, { focus });
 
-    // Symbols file by file, a few at a time; the tree fills in as they arrive.
-    const queue = this.files.filter((f) => !f.binary).slice(0, 400);
+    // Symbols file by file, a few at a time; the tree fills in as they arrive, on show or not.
+    const queue = files.filter((f) => !f.binary).slice(0, 400);
     const workers = Array.from({ length: 4 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {
-        if (this.request !== request) return;
-        try { await this.fillSymbols(f); } catch { f.symbols = []; f.source = 'none'; }
-        this._change.fire(this.nodeOf.get(f));
+        if (run !== r.run || !this.reviews.includes(r)) return;
+        try { await this.fillSymbols(request, f); } catch { f.symbols = []; f.source = 'none'; }
+        if (run === r.run && this.on === r) this._change.fire(r.nodeOf.get(f));
       }
     });
     await Promise.all(workers);
-    if (this.request === request) this.writeState();
+    this.writeState(request, files, run === r.run ? null : REPLACED);
   }
 
-  async fillSymbols(f) {
-    const { repo, base, head } = this.request;
+  async fillSymbols(request, f) {
+    const { repo, base, head } = request;
     const hunks = await g.fileHunks(repo, base, head, f);
     f.firstLine = hunks.length ? Math.max(0, (hunks[0].newCount ? hunks[0].newStart : hunks[0].newStart) - 1) : 0;
     if (f.status === 'D') { f.symbols = []; f.source = 'none'; return; }
@@ -143,31 +159,71 @@ class Review {
     f.symbols = out;
   }
 
-  writeState(error) {
-    if (!this.request || !this.request.stateFile) return;
+  // The answer to the CLI that asked: what the panel shows, or why it shows nothing.
+  writeState(q, files, error) {
+    if (!q.stateFile) return;
     const state = {
-      id: this.request.id, error: error || null, doneAt: new Date().toISOString(),
+      id: q.id, name: q.name, error: error || null, doneAt: new Date().toISOString(),
       extension: this.context.extension.packageJSON.version,
-      base: this.request.baseLabel, head: this.request.headLabel,
-      files: this.files.map((f) => ({ path: f.path, status: f.status, adds: f.adds, dels: f.dels,
+      base: q.baseLabel, head: q.headLabel,
+      files: files.map((f) => ({ path: f.path, status: f.status, adds: f.adds, dels: f.dels,
         source: f.source, symbols: (f.symbols || []).map((s) => ({ name: s.name, kind: s.kind, status: s.status, line: s.line + 1 })) })),
     };
-    try {
-      fs.mkdirSync(path.dirname(this.request.stateFile), { recursive: true });
-      fs.writeFileSync(this.request.stateFile, JSON.stringify(state, null, 1));
-    } catch { /* the review is on screen either way */ }
+    try { door.writeJson(q.stateFile, state); } catch { /* the review is on screen either way */ }
+  }
+
+  // ---- the reviews: one on show, the others a click away
+  show(r, { focus = false } = {}) {
+    this.on = r || null;
+    this.view.badge = r && r.files.length ? { value: r.files.length, tooltip: `${r.files.length} files changed` } : undefined;
+    vscode.commands.executeCommand('setContext', 'twinReview.some', this.reviews.length > 0);
+    this.describe();
+    this._change.fire();
+    this._listed.fire();
+    if (r && focus) vscode.commands.executeCommand('twinReview.changes.focus');
+  }
+
+  close(r) {
+    const at = this.reviews.indexOf(r);
+    if (at < 0) return;
+    this.reviews.splice(at, 1);
+    this.show(this.on === r ? this.reviews[Math.min(at, this.reviews.length - 1)] : this.on);
+  }
+
+  closeAll() {
+    this.reviews = [];
+    this.show(null);
+  }
+
+  reviewItem(r) {
+    const q = r.request;
+    const sides = `${q.baseLabel} → ${q.headLabel}`;
+    const item = new vscode.TreeItem(q.name, vscode.TreeItemCollapsibleState.None);
+    item.id = `review:${q.id}:${r.run}`;
+    item.description = path.basename(q.repo);          // the repository or worktree it is of
+    item.tooltip = `${q.name}\n${q.repo}\n${sides}\n${r.files.length} file(s) changed`;
+    item.iconPath = new vscode.ThemeIcon(r === this.on ? 'circle-filled' : 'circle-outline');
+    item.contextValue = 'review';
+    item.command = { command: 'twinReview.show', title: 'Show', arguments: [r] };
+    return item;
   }
 
   // ---- filters: which of added / changed / removed / unchanged are on show
   describe() {
-    if (!this.request) { this.view.description = undefined; this.view.message = undefined; return; }
+    const r = this.on;
+    if (!r) { this.view.description = undefined; this.view.message = undefined; return; }
     const on = tr.ALL.filter((c) => this.filter.includes(c));
-    const only = on.length === tr.ALL.length ? '' : `  ·  ${on.map((c) => FILTER_WORD[c]).join(', ') || 'nothing'} only`;
-    this.view.description = `${this.request.baseLabel} → ${this.request.headLabel}${only}  ·  ${this.level >= 99 ? 'all levels' : 'level ' + this.level}`;
-    const n = this.tree ? this.tree.root.n : { A: 0, M: 0, D: 0, U: 0 };
-    this.view.message = !this.files.length ? 'No difference between the two sides.'
-      : !tr.shown(this.tree.root, this.filter) ? 'Nothing matches the filter.'
+    const only = on.length === tr.ALL.length ? '' : `${on.map((c) => FILTER_WORD[c]).join(', ') || 'nothing'} only  ·  `;
+    this.view.description = `${only}${r.level >= 99 ? 'all levels' : 'level ' + r.level}`;
+    // The line above the tree: the review's name, its two sides, what changed. The header has
+    // no room for a name beside its buttons.
+    const q = r.request, n = r.tree.root.n;
+    const sides = `${q.baseLabel} → ${q.headLabel}`;
+    const what = !r.loaded ? 'reading the two sides'
+      : !r.files.length ? 'no difference between the two sides'
+      : !tr.shown(r.tree.root, this.filter) ? 'nothing matches the filter'
       : `${n.A} added · ${n.M} changed · ${n.D} removed`;
+    this.view.message = [q.name !== sides && q.name, sides, what].filter(Boolean).join('  ·  ');
   }
 
   setFilter(filter) {
@@ -179,14 +235,17 @@ class Review {
   }
 
   // ---- levels: open the tree one level at a time, only along the folders that hold changes
+  get level() { return this.on ? this.on.level : 1; }
+
   setLevel(level) {
-    this.level = Math.max(1, level);
+    if (!this.on) return;
+    this.on.level = Math.max(1, level);
     this.describe();
     this._change.fire();
   }
 
   async pickFilter() {
-    const n = this.tree ? this.tree.root.n : { A: 0, M: 0, D: 0, U: 0 };
+    const n = this.on ? this.on.tree.root.n : { A: 0, M: 0, D: 0, U: 0 };
     const picks = await vscode.window.showQuickPick(
       tr.ALL.map((c) => ({ label: FILTER_WORD[c][0].toUpperCase() + FILTER_WORD[c].slice(1), description: `${n[c]} files`,
                            picked: this.filter.includes(c), c })),
@@ -194,18 +253,11 @@ class Review {
     if (picks) this.setFilter(picks.map((p) => p.c));
   }
 
-  clear() {
-    this.request = null; this.files = []; this.tree = null;
-    this.view.badge = undefined; this.describe();
-    this.context.workspaceState.update('twinReview.request', undefined);
-    this._change.fire();
-  }
-
   // ---- the tree: every file of the side under review; changed ones tagged, with their symbols
   getChildren(node) {
-    if (!this.tree) return [];
+    if (!this.on) return [];
     if (!node || node.type === 'dir') {
-      const list = tr.children(node || this.tree.root, this.filter);
+      const list = tr.children(node || this.on.tree.root, this.filter);
       for (const child of list) child.depth = node ? node.depth + 1 : 1;
       return list;
     }
@@ -214,8 +266,8 @@ class Review {
   }
 
   getTreeItem(node) {
-    // A new load, filter or level gives every row a new id, so VS Code takes the fold state from here.
-    const key = `${this.loadId}:${this.filter.join('')}:${this.level}`;
+    // Another review, load, filter or level gives every row a new id, so VS Code takes the fold state from here.
+    const key = `${this.on.request.id}:${this.on.run}:${this.filter.join('')}:${this.level}`;
     const open = (node.depth || 1) < this.level;
     if (node.type === 'dir') {
       const changed = node.n.A + node.n.M + node.n.D;
@@ -261,48 +313,66 @@ class Review {
   }
 
   async openUnchanged(f) {
-    if (!this.request) return;
-    await vscode.commands.executeCommand('vscode.open', sideUri(this.request.repo, this.request.head, f.path), { preview: true });
+    if (!this.on) return;
+    const { repo, head } = this.on.request;
+    await vscode.commands.executeCommand('vscode.open', sideUri(repo, head, f.path), { preview: true });
   }
 
   // ---- diffs
   sides(f) {
-    const { repo, base, head } = this.request;
+    const { repo, base, head } = this.on.request;
     const left = f.status === 'A' ? emptyUri(f.path) : sideUri(repo, base, f.oldPath || f.path);
     const right = f.status === 'D' ? emptyUri(f.path) : sideUri(repo, head, f.path);
     return [left, right];
   }
 
   async openDiff(f, line) {
-    if (!this.request) return;
+    if (!this.on) return;
+    const q = this.on.request;
     if (f.binary) {
-      if (f.status !== 'D') await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(this.request.repo, f.path)));
+      if (f.status !== 'D') await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(q.repo, f.path)));
       return;
     }
     const [left, right] = this.sides(f);
-    const title = `${path.basename(f.path)} (${this.request.baseLabel} ↔ ${this.request.headLabel})`;
+    const title = `${path.basename(f.path)} (${q.baseLabel} ↔ ${q.headLabel})`;
     const at = new vscode.Position(Math.max(0, line || 0), 0);
     await vscode.commands.executeCommand('vscode.diff', left, right, title,
       { preview: true, selection: new vscode.Range(at, at) });
   }
 
   async openAll() {
-    if (!this.request || !this.files.length) return;
-    const list = this.files.filter((f) => !f.binary).map((f) => {
+    if (!this.on || !this.on.files.length) return;
+    const q = this.on.request;
+    const list = this.on.files.filter((f) => !f.binary).map((f) => {
       const [left, right] = this.sides(f);
-      return [vscode.Uri.file(path.join(this.request.repo, f.path)), left, right];
+      return [vscode.Uri.file(path.join(q.repo, f.path)), left, right];
     });
     try {
-      await vscode.commands.executeCommand('vscode.changes', `${this.request.baseLabel} ↔ ${this.request.headLabel}`, list);
+      await vscode.commands.executeCommand('vscode.changes', `${q.baseLabel} ↔ ${q.headLabel}`, list);
     } catch (e) {
       vscode.window.showWarningMessage(`Twin Review: this editor cannot open all changes at once (${e.message}).`);
     }
   }
 }
 
+const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+
+// What the window says of itself at the door: its folders, and how the `code` command finds it.
+function windowInfo(startedAt, focusedAt) {
+  const folders = (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === 'file').map((f) => real(f.uri.fsPath));
+  const file = vscode.workspace.workspaceFile;
+  const bin = path.join(vscode.env.appRoot || '', 'bin');
+  const cli = ['code', 'code-insiders', 'codium', 'cursor'].map((n) => path.join(bin, n)).find((c) => fs.existsSync(c));
+  return {
+    startedAt, focusedAt, folders, cli: cli || null, app: vscode.env.appName || null,
+    // The path that brings this window to the front when given to `code`: its workspace file, or its one folder.
+    target: file ? (file.scheme === 'file' ? file.fsPath : null) : folders.length === 1 ? folders[0] : null,
+  };
+}
+
 async function activate(context) {
-  const review = new Review(context);
-  module.exports._review = review;        // for the tests
+  const panel = new Panel(context);
+  module.exports._panel = panel;          // for the tests
 
   context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, {
     async provideTextDocumentContent(uri) {
@@ -327,57 +397,48 @@ async function activate(context) {
     },
   }));
 
-  // The door the CLI knocks on: a request file inside the repository's git directory. The
-  // window that has the repository open sees it; no link, no prompt.
-  const lastSeen = new Map();
-  const consider = async (dir) => {
-    const file = path.join(dir, 'request.json');
-    let request;
-    try { request = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return; }
-    if (!request || !request.id || lastSeen.get(dir) === request.id) return;
-    lastSeen.set(dir, request.id);
-    try {
-      const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
-      if (state.id === request.id) return;            // already shown, by this or another window
-    } catch { /* never shown */ }
-    request.stateFile = path.join(dir, 'state.json');
-    await review.load(request);
+  // The door the CLI knocks on: this window's own folder (lib/door.js). The CLI drops a request
+  // there for a review of any repository; no link, no prompt, no other window.
+  const startedAt = Date.now();
+  let focusedAt = vscode.window.state.focused ? startedAt : 0;
+  let dir = null;
+  try { dir = door.enter(windowInfo(startedAt, focusedAt)); } catch { /* no door on this file system: the Compare command still works */ }
+  const say = () => dir && door.update(dir, windowInfo(startedAt, focusedAt));
+  const hear = () => {
+    for (const request of dir ? door.take(dir) : []) {
+      request.stateFile = door.stateFile(dir, request.id);
+      try { door.writeJson(request.stateFile, { id: request.id, loading: true }); } catch { /* it loads all the same */ }
+      panel.load(request).catch((e) => vscode.window.showErrorMessage(`Twin Review: ${e.message}`));
+    }
   };
-  for (const folder of vscode.workspace.workspaceFolders || []) {
-    if (folder.uri.scheme !== 'file') continue;
-    const gitDir = await g.gitDir(folder.uri.fsPath);
-    if (!gitDir) continue;
-    const dir = path.join(gitDir, 'twin-review');
-    try { fs.mkdirSync(dir, { recursive: true }); } catch { continue; }
+  if (dir) {
     let timer = null;
-    try {
-      const watcher = fs.watch(dir, () => { clearTimeout(timer); timer = setTimeout(() => consider(dir), 120); });
-      context.subscriptions.push({ dispose: () => watcher.close() });
-    } catch { /* no watching on this file system: the Compare command still works */ }
-    await consider(dir);
-  }
-  if (!review.request) {
-    const saved = context.workspaceState.get('twinReview.request');
-    if (saved) review.load(saved, { focus: false });
+    const watcher = fs.watch(dir, () => { clearTimeout(timer); timer = setTimeout(hear, 60); });
+    context.subscriptions.push(
+      { dispose: () => { clearTimeout(timer); watcher.close(); door.leave(dir); } },
+      vscode.window.onDidChangeWindowState((state) => { if (state.focused) { focusedAt = Date.now(); say(); } }),
+      vscode.workspace.onDidChangeWorkspaceFolders(say));
   }
 
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
-  reg('twinReview.openDiff', (f, line) => review.openDiff(f, line));
-  reg('twinReview.openAll', () => review.openAll());
-  reg('twinReview.openUnchanged', (f) => review.openUnchanged(f));
-  reg('twinReview.filter', () => review.pickFilter());
-  for (const n of [1, 2, 3, 4, 5]) reg(`twinReview.level${n}`, () => review.setLevel(n));
-  reg('twinReview.levelAll', () => review.setLevel(99));
-  reg('twinReview.levelUp', () => review.setLevel(Math.min(review.level, 20) + 1));
-  reg('twinReview.levelDown', () => review.setLevel(Math.min(review.level, 20) - 1));
-  reg('twinReview.hideUnchanged', () => review.setFilter(review.filter.filter((c) => c !== 'U')));
-  reg('twinReview.showUnchanged', () => review.setFilter([...review.filter, 'U']));
-  reg('twinReview.onlyAdded', () => review.setFilter(['A']));
-  reg('twinReview.showEverything', () => review.setFilter(tr.ALL));
-  reg('twinReview.clear', () => review.clear());
-  reg('twinReview.refresh', () => review.request && review.load(review.request, { focus: false }));
-  reg('twinReview.openFile', (node) => node && node.file && review.request &&
-    vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(review.request.repo, node.file.path))));
+  reg('twinReview.openDiff', (f, line) => panel.openDiff(f, line));
+  reg('twinReview.openAll', () => panel.openAll());
+  reg('twinReview.openUnchanged', (f) => panel.openUnchanged(f));
+  reg('twinReview.filter', () => panel.pickFilter());
+  for (const n of [1, 2, 3, 4, 5]) reg(`twinReview.level${n}`, () => panel.setLevel(n));
+  reg('twinReview.levelAll', () => panel.setLevel(99));
+  reg('twinReview.levelUp', () => panel.setLevel(Math.min(panel.level, 20) + 1));
+  reg('twinReview.levelDown', () => panel.setLevel(Math.min(panel.level, 20) - 1));
+  reg('twinReview.hideUnchanged', () => panel.setFilter(panel.filter.filter((c) => c !== 'U')));
+  reg('twinReview.showUnchanged', () => panel.setFilter([...panel.filter, 'U']));
+  reg('twinReview.onlyAdded', () => panel.setFilter(['A']));
+  reg('twinReview.showEverything', () => panel.setFilter(tr.ALL));
+  reg('twinReview.show', (r) => r && panel.show(r));
+  reg('twinReview.close', (r) => panel.close(r || panel.on));       // a row's button, or the one on show
+  reg('twinReview.closeAll', () => panel.closeAll());
+  reg('twinReview.refresh', () => panel.on && panel.load(panel.on.request, { focus: false }));
+  reg('twinReview.openFile', (node) => node && node.file && panel.on &&
+    vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(panel.on.request.repo, node.file.path))));
   reg('twinReview.compare', async () => {
     const folder = (vscode.workspace.workspaceFolders || [])[0];
     if (!folder) return;
@@ -397,7 +458,7 @@ async function activate(context) {
         base = (await g.git(repo, ['merge-base', base, head])).trim();
       }
     } else if (text) { base = text; }
-    await review.load({ id: `manual-${Date.now()}`, repo, base, head,
+    await panel.load({ id: `manual-${Date.now()}`, repo, base, head,
       baseLabel: base.length === 40 ? base.slice(0, 8) : base, headLabel: head === g.WORKING ? 'your files' : head });
   });
 }
