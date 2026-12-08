@@ -7,7 +7,7 @@ repository's file tree, with the functions and classes that were added, changed 
 each file, and the diff when you click one.
 
 <p align="center">
-  <img src="docs/demo.gif" width="480"
+  <img src="docs/demo.webp" width="900"
        alt="Twin Review in VS Code: Claude Code is asked to show what changed, the file tree opens level by level, a click on a changed function shows its diff, and three named reviews from three worktrees share one window">
 </p>
 
