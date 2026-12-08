@@ -291,6 +291,8 @@ test('the CLI: a named review reaches the window that is open, whatever it has o
   const third = await cli(['-C', repo, '--staged', '--name', 'staged', '--no-open', '--no-wait']);
   assert.strictEqual(third.stdout, 'requested: staged (HEAD → staged)\n');
   assert.deepStrictEqual(fs.readdirSync(deaf), []);
+  // --no-wait returns once the window has the request; the review is on show a moment later.
+  for (let i = 0; i < 100 && listed()[0] !== '> staged'; i++) await new Promise((r) => setTimeout(r, 50));
   assert.strictEqual(listed()[0], '> staged');
   fs.rmSync(deaf, { recursive: true, force: true });
 });
