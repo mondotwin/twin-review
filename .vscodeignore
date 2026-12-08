@@ -4,3 +4,4 @@ skill/
 *.vsix
 launch/
 install.sh
+docs/

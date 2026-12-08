@@ -1,7 +1,7 @@
 {
   "name": "twin-review",
   "displayName": "Twin Review",
-  "description": "Review a set of changes: the file tree, the symbols that changed in each file, and the diff on click. Driven by a CLI an agent can run.",
+  "description": "See what your coding agent changed: the file tree, the functions that changed in each file, and the diff on click. Opened by a command an agent can run.",
   "version": "0.4.0",
   "publisher": "mondotwin",
   "engines": {
@@ -11,6 +11,13 @@
   "categories": [
     "SCM Providers",
     "Other"
+  ],
+  "keywords": [
+    "code review",
+    "diff",
+    "ai agent",
+    "claude code",
+    "git worktree"
   ],
   "main": "./extension.js",
   "bin": {
@@ -290,6 +297,10 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/mondotwin/twin-review.git"
+  },
+  "homepage": "https://github.com/mondotwin/twin-review#readme",
+  "bugs": {
+    "url": "https://github.com/mondotwin/twin-review/issues"
   },
   "license": "MIT"
 }
