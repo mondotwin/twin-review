@@ -66,6 +66,8 @@ The agent works out the two sides with git and runs the command. You can run it 
     twin-review mark            # at the start of a piece of work
     twin-review --since-mark    # everything since, committed or not
     twin-review -C ../other-worktree main...HEAD --name "retry queue"
+    twin-review main...HEAD --name "retry queue" \
+        --about "Failed sends are retried three times. You asked for it on Tuesday."
 
 The command prints what the panel shows (files, symbols, line numbers), so the agent that ran
 it knows what you are looking at and can tell you where to start.
@@ -77,10 +79,12 @@ already have open, and none opens another:
 
 - Above the tree, **Reviews** lists the reviews this window was asked for, by name, the newest
   first. Click one to put it on show; the cross closes it.
-- `--name "retry queue"` gives a review its name, in a few words. The line above the tree names
-  the review on show and its two sides. Each review keeps the level its tree was left at.
+- `--name "retry queue"` gives a review its name, in a few words. `--about "..."` adds a
+  sentence or two: what the changes are and why you are shown them. Above the tree you read
+  the name and the description of the review on show, then its two sides and what changed;
+  hovering a review in the list says the same. Each review keeps the level its tree was left at.
 - A review asked again under the same name, in the same repository, replaces the one of that
-  name. Without `--name` the two sides are the name.
+  name, description included. Without `--name` the two sides are the name.
 - The window asked is the one that has the repository open if there is one, otherwise the one you
   used last. VS Code is started only when no window is open.
 - The list lives in the window's memory. Closing the window loses it; asking again brings a

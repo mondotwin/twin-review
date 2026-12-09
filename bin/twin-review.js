@@ -22,6 +22,8 @@ const USAGE = `usage: twin-review [what] [options]
 
 options:
   -n, --name <words>   the review's name in the panel's list: a few words that say what it is
+  -a, --about <text>   one or two sentences shown above the tree: what these changes are and
+                       why the person is shown them
   -C <dir>             the repository (default: the current directory)
   --json               print what the panel shows as JSON
   --no-wait            do not wait for the symbols to be read
@@ -29,7 +31,8 @@ options:
 
 The review is added to the list of a window that is already open: the one that has the
 repository if there is one, otherwise the one last used. The same name in the same repository
-replaces the review of that name. VS Code is started only when no window is open.
+replaces the review of that name, its description too. VS Code is started only when no window
+is open.
 `;
 
 const NO_ANSWER = 'VS Code did not answer. Three things to check: the Twin Review extension is installed, ' +
@@ -39,6 +42,7 @@ const NO_ANSWER = 'VS Code did not answer. Three things to check: the Twin Revie
   'or "Workspaces: Manage Workspace Trust").';
 
 function fail(message, code = 1) { process.stderr.write(`twin-review: ${message}\n`); process.exit(code); }
+function note(message) { process.stderr.write(`twin-review: ${message}\n`); }
 
 function sh(repo, args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -60,6 +64,7 @@ async function main() {
     if (a === '-h' || a === '--help') { process.stdout.write(USAGE); return; }
     else if (a === '-C') opt.dir = argv[++i];
     else if (a === '-n' || a === '--name') opt.name = argv[++i];
+    else if (a === '-a' || a === '--about') opt.about = argv[++i];
     else if (a === '-c' || a === '--commit') opt.commit = argv[++i];
     else if (a === '--json') opt.json = true;
     else if (a === '--no-wait') opt.wait = false;
@@ -108,7 +113,12 @@ async function main() {
 
   const id = `${Date.now()}-${process.pid}`;
   const name = (opt.name || '').replace(/\s+/g, ' ').trim().slice(0, 60) || `${baseLabel} → ${headLabel}`;
-  const request = { id, name, repo, base, head, baseLabel, headLabel };
+  // The description travels only when there is one: a request without it is the request of 0.4.
+  const about = door.about(opt.about);
+  if (about.length < (opt.about || '').replace(/\s+/g, ' ').trim().length) {
+    note(`the description was cut to ${door.ABOUT} characters: one or two sentences are enough`);
+  }
+  const request = { id, name, repo, base, head, baseLabel, headLabel, ...(about && { about }) };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const run = (command, args) => {
@@ -164,6 +174,11 @@ async function main() {
   if (!state) fail('VS Code shows the review but has not finished reading its symbols.', 3);
   door.done(win, id);
   if (state.error) fail(state.error, 1);
+  // A window still on the code of 0.4 shows the review and ignores the description.
+  if (about && !state.about) {
+    note(`the window shows this review without its description: its Twin Review is ${state.extension}, older than this command. ` +
+      'Reload the window ("Developer: Reload Window") and ask again.');
+  }
   if (opt.json) { process.stdout.write(JSON.stringify(state, null, 1) + '\n'); return; }
 
   const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };

@@ -25,6 +25,7 @@ const vscodeStub = {
   TreeItem: class { constructor(label, state) { this.label = label; this.collapsibleState = state; } },
   ThemeIcon: Object.assign(class { constructor(id) { this.id = id; } }, { Folder: 'folder' }),
   ThemeColor: class { constructor(id) { this.id = id; } },
+  MarkdownString: class { constructor(value = '') { this.value = value; } },
   EventEmitter: Emitter,
   Position: class { constructor(l, c) { this.line = l; this.character = c; } },
   Range: class { constructor(a, b) { this.start = a; this.end = b; } },
@@ -96,6 +97,8 @@ const listed = () => views['twinReview.reviews'].provider.getChildren().map((r) 
   const item = views['twinReview.reviews'].provider.getTreeItem(r);
   return `${item.iconPath.id === 'circle-filled' ? '>' : ' '} ${item.label}`;
 });
+// A row's tooltip as it reads, without the backslashes that keep Markdown from taking it for markup.
+const tip = (r) => views['twinReview.reviews'].provider.getTreeItem(r).tooltip.value.replace(/\\(.)/g, '$1');
 const rows = (node, depth = 0) => panel.getChildren(node).flatMap((n) => {
   const item = panel.getTreeItem(n);
   const tag = item.resourceUri && item.resourceUri.scheme === 'twinreview-tree' ? item.resourceUri.query : '';
@@ -205,7 +208,7 @@ test('the reviews: several are held, one is on show, each is a click away', asyn
   assert.strictEqual(review.level, 3);
   const row = views['twinReview.reviews'].provider.getTreeItem(first);
   assert.strictEqual(row.description, path.basename(repo));
-  assert.match(row.tooltip, /HEAD~1 → HEAD\n3 file\(s\) changed$/);
+  assert.strictEqual(tip(first), `**the store reads**\n\n${repo}  \nHEAD~1 → HEAD  \n1 added · 1 changed · 1 removed`);
 
   // The same name in the same repository is the same review asked again: no third row.
   await ask('3', 'nothing yet', 'HEAD~1');
@@ -225,6 +228,45 @@ test('the reviews: several are held, one is on show, each is a click away', asyn
   assert.strictEqual(changes().message, undefined);
   assert.strictEqual(contexts['twinReview.some'], false);
   assert.deepStrictEqual(rows(), []);
+});
+
+test('a description: read first above the tree, shown in the list, replaced with its review', async () => {
+  const repo = repoWithHistory();
+  const review = await window();
+  const ask = (id, name, about) => review.load({ id, name, about, repo, base: 'HEAD~1', head: 'HEAD', baseLabel: 'HEAD~1', headLabel: 'HEAD' }, { focus: false });
+  const TECH = 'HEAD~1 → HEAD · 1 added · 1 changed · 1 removed';
+
+  // The name and the description come first; the two sides and the counts close the paragraph.
+  await ask('1', 'the store reads', 'The store can be read now. You asked for it before the demo.');
+  assert.strictEqual(changes().message, `the store reads  ·  The store can be read now. You asked for it before the demo. (${TECH})`);
+  assert.strictEqual(tip(review.on), '**the store reads**\n\nThe store can be read now. You asked for it before the demo.\n\n' +
+    `${repo}  \nHEAD~1 → HEAD  \n1 added · 1 changed · 1 removed`);
+  await registered['twinReview.refresh']();
+  assert.match(changes().message, /You asked for it before the demo/);        // a refresh keeps it
+
+  // Asked again under the same name: the same row, the new description. Asked without one: none.
+  await ask('2', 'the store reads', 'It reads *all* rows <at once>.');
+  assert.deepStrictEqual(listed(), ['> the store reads']);
+  assert.strictEqual(changes().message, `the store reads  ·  It reads *all* rows <at once>. (${TECH})`);
+  const raw = views['twinReview.reviews'].provider.getTreeItem(review.on).tooltip.value;
+  assert.ok(raw.includes('It reads \\*all\\* rows \\<at once\\>\\.'), raw);    // plain words in the tooltip, never markup
+  await ask('3', 'the store reads');
+  assert.deepStrictEqual(listed(), ['> the store reads']);
+  assert.strictEqual(changes().message, 'the store reads  ·  HEAD~1 → HEAD  ·  1 added · 1 changed · 1 removed');
+  assert.strictEqual(tip(review.on), `**the store reads**\n\n${repo}  \nHEAD~1 → HEAD  \n1 added · 1 changed · 1 removed`);
+
+  // A review with no name of its own still says what it is about.
+  await ask('4', undefined, 'Only words.');
+  assert.strictEqual(changes().message, `Only words. (${TECH})`);
+
+  // Whoever wrote the request, the window shows one paragraph, of two sentences' length at most.
+  await ask('5', 'long', '  two\n lines\tand   spaces. ' + 'These words go on. '.repeat(40));
+  const cut = review.on.request.about;
+  assert.match(cut, /^two lines and spaces\. These words go on\. [^\n]*\S…$/);
+  assert.ok(cut.length <= door.ABOUT && cut.length > door.ABOUT - 20, String(cut.length));
+  assert.strictEqual(door.about(cut), cut);
+  assert.strictEqual(door.about('x'.repeat(1000)).length, door.ABOUT);                // no word to end at: cut all the same
+  for (const not of [undefined, null, 12, ['a'], { text: 'a' }]) assert.strictEqual(door.about(not), '');
 });
 
 test('the door: a window that is open is asked, the repository\'s own first', () => {
@@ -295,6 +337,68 @@ test('the CLI: a named review reaches the window that is open, whatever it has o
   for (let i = 0; i < 100 && listed()[0] !== '> staged'; i++) await new Promise((r) => setTimeout(r, 50));
   assert.strictEqual(listed()[0], '> staged');
   fs.rmSync(deaf, { recursive: true, force: true });
+});
+
+test('the CLI: --about carries a description to the panel and back', async () => {
+  const repo = repoWithHistory();
+  await window();
+  const ask = async (...args) => {
+    const out = await cli(['-C', repo, 'HEAD~1..HEAD', '--no-open', '--json', ...args]);
+    assert.strictEqual(out.code, 0, out.stderr);
+    return { said: out.stderr, state: JSON.parse(out.stdout) };
+  };
+  const TECH = 'HEAD~1 → HEAD · 1 added · 1 changed · 1 removed';
+
+  const first = await ask('--name', 'the store reads', '--about', '  The store can be\n read now.\tYou asked for it. ');
+  assert.strictEqual(first.state.about, 'The store can be read now. You asked for it.');
+  assert.strictEqual(first.said, '');
+  assert.strictEqual(changes().message, `the store reads  ·  The store can be read now. You asked for it. (${TECH})`);
+
+  // Asked again under the same name: one review, with the new description.
+  const again = await ask('-n', 'the store reads', '-a', 'Now with its tests.');
+  assert.strictEqual(again.state.about, 'Now with its tests.');
+  assert.deepStrictEqual(listed(), ['> the store reads']);
+  assert.strictEqual(changes().message, `the store reads  ·  Now with its tests. (${TECH})`);
+
+  // Without the option there is none: not in the answer, not in the panel.
+  const bare = await ask('--name', 'the store reads');
+  assert.ok(!('about' in bare.state));
+  assert.deepStrictEqual(listed(), ['> the store reads']);
+  assert.strictEqual(changes().message, 'the store reads  ·  HEAD~1 → HEAD  ·  1 added · 1 changed · 1 removed');
+
+  // Too long, on many lines: one paragraph cut at a word's end, and the CLI says it cut.
+  const long = await ask('--name', 'long', '--about', 'These words go on.\n'.repeat(40));
+  assert.ok(long.state.about.length <= door.ABOUT, String(long.state.about.length));
+  assert.match(long.state.about, /^These words go on\. These words go on\. [^\n]*\S…$/);
+  assert.match(long.said, /^twin-review: the description was cut to 300 characters/);
+  assert.ok(changes().message.startsWith(`long  ·  ${long.state.about} (`));
+});
+
+test('the CLI: a window from before descriptions shows the review, and the CLI says what is missing', async () => {
+  const repo = repoWithHistory();
+  await window();
+  // A window of 0.4, played by hand: it has the repository open, takes the request and answers
+  // with what it knows, which has no `about`.
+  const old = path.join(DOOR, String(process.ppid));
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'window.json'), JSON.stringify({ pid: process.ppid, folders: [repo], focusedAt: 9e15 }));
+  let asked = null;
+  const answering = (async () => {
+    for (let i = 0; i < 400 && !asked; i++) {
+      [asked] = door.take(old);
+      if (!asked) await new Promise((r) => setTimeout(r, 25));
+    }
+    if (asked) door.writeJson(door.stateFile(old, asked.id), { id: asked.id, name: asked.name, error: null, doneAt: new Date().toISOString(),
+      extension: '0.4.0', base: asked.baseLabel, head: asked.headLabel, files: [] });
+  })();
+  const out = await cli(['-C', repo, 'HEAD~1..HEAD', '--name', 'the store reads', '--about', 'The store can be read now.', '--no-open']);
+  await answering;
+  fs.rmSync(old, { recursive: true, force: true });
+  assert.strictEqual(asked.about, 'The store can be read now.');                          // the field travels; the old window does not read it
+  assert.strictEqual(out.code, 0, out.stderr);
+  assert.match(out.stdout, /^Shown in VS Code \(Twin Review\) as "the store reads"/);
+  assert.match(out.stderr, /without its description: its Twin Review is 0\.4\.0/);
+  assert.deepStrictEqual(listed(), []);                                                    // this window was not the one asked
 });
 
 test('the CLI: with no window open and --no-open, it says so and starts nothing', async () => {

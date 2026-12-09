@@ -33,6 +33,9 @@ const FILTER_WORD = { A: 'added', M: 'changed', D: 'removed', U: 'unchanged' };
 const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };
 const KEEP = 40;                     // reviews a window holds; the oldest goes when one more arrives
 const REPLACED = 'replaced by a later request for the same review';
+// Plain words inside a Markdown tooltip. Not MarkdownString.appendText: it makes every space a
+// non-breaking one, and a sentence then never wraps.
+const plain = (text) => String(text).replace(/[\\`*_{}[\]()#+\-.!~<>|&]/g, '\\$&');
 
 function sideUri(repo, ref, file) {
   if (ref === g.WORKING) return vscode.Uri.file(path.join(repo, file));
@@ -85,8 +88,9 @@ class Panel {
   // ---- loading
   async load(request, { focus = true } = {}) {
     const name = request.name || `${request.baseLabel} → ${request.headLabel}`;
-    request = { ...request, name };
-    // The same name in the same repository is the same review asked again: it keeps its place.
+    request = { ...request, name, about: door.about(request.about) };
+    // The same name in the same repository is the same review asked again: it keeps its place,
+    // and takes the new request whole, description included.
     let r = this.reviews.find((x) => x.request.id === request.id)
          || this.reviews.find((x) => x.request.repo === request.repo && x.request.name === name);
     if (r) r.request = request;
@@ -163,7 +167,7 @@ class Panel {
   writeState(q, files, error) {
     if (!q.stateFile) return;
     const state = {
-      id: q.id, name: q.name, error: error || null, doneAt: new Date().toISOString(),
+      id: q.id, name: q.name, ...(q.about && { about: q.about }), error: error || null, doneAt: new Date().toISOString(),
       extension: this.context.extension.packageJSON.version,
       base: q.baseLabel, head: q.headLabel,
       files: files.map((f) => ({ path: f.path, status: f.status, adds: f.adds, dels: f.dels,
@@ -195,13 +199,23 @@ class Panel {
     this.show(null);
   }
 
+  // What a review holds, in words.
+  summary(r) {
+    const n = r.tree.root.n;
+    return !r.loaded ? 'reading the two sides' : !r.files.length ? 'no difference between the two sides'
+      : `${n.A} added · ${n.M} changed · ${n.D} removed`;
+  }
+
   reviewItem(r) {
     const q = r.request;
     const sides = `${q.baseLabel} → ${q.headLabel}`;
     const item = new vscode.TreeItem(q.name, vscode.TreeItemCollapsibleState.None);
     item.id = `review:${q.id}:${r.run}`;
     item.description = path.basename(q.repo);          // the repository or worktree it is of
-    item.tooltip = `${q.name}\n${q.repo}\n${sides}\n${r.files.length} file(s) changed`;
+    // Hovering a row says what the review is before it is put on show: its name, what it is
+    // about, then where it comes from, one line each.
+    const from = [q.repo, q.name !== sides && sides, this.summary(r)].filter(Boolean).map(plain).join('  \n');
+    item.tooltip = new vscode.MarkdownString([`**${plain(q.name)}**`, plain(q.about), from].filter(Boolean).join('\n\n'));
     item.iconPath = new vscode.ThemeIcon(r === this.on ? 'circle-filled' : 'circle-outline');
     item.contextValue = 'review';
     item.command = { command: 'twinReview.show', title: 'Show', arguments: [r] };
@@ -217,13 +231,16 @@ class Panel {
     this.view.description = `${only}${r.level >= 99 ? 'all levels' : 'level ' + r.level}`;
     // The line above the tree: the review's name, its two sides, what changed. The header has
     // no room for a name beside its buttons.
-    const q = r.request, n = r.tree.root.n;
+    const q = r.request;
     const sides = `${q.baseLabel} → ${q.headLabel}`;
-    const what = !r.loaded ? 'reading the two sides'
-      : !r.files.length ? 'no difference between the two sides'
-      : !tr.shown(r.tree.root, this.filter) ? 'nothing matches the filter'
-      : `${n.A} added · ${n.M} changed · ${n.D} removed`;
-    this.view.message = [q.name !== sides && q.name, sides, what].filter(Boolean).join('  ·  ');
+    const named = q.name !== sides && q.name;
+    const what = r.loaded && r.files.length && !tr.shown(r.tree.root, this.filter) ? 'nothing matches the filter' : this.summary(r);
+    // With a description, the person reads the name and what the review is about first; the two
+    // sides and the counts close the paragraph, in brackets. The message is one plain string
+    // that VS Code wraps: it keeps no line break and takes no style.
+    this.view.message = q.about
+      ? `${[named, q.about].filter(Boolean).join('  ·  ')} (${sides} · ${what})`
+      : [named, sides, what].filter(Boolean).join('  ·  ');
   }
 
   setFilter(filter) {
