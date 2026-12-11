@@ -6,6 +6,9 @@ to "show me what you changed": the review opens in the VS Code window you alread
 repository's file tree, with the functions and classes that were added, changed or removed under
 each file, and the diff when you click one.
 
+The same panel answers questions about code that did not change. Ask "where do we check the
+password?" and the agent highlights the places on the tree, each with a few words on why.
+
 <p align="center">
   <img src="docs/demo.webp" width="900"
        alt="Twin Review in VS Code: Claude Code is asked to show what changed, the file tree opens level by level, a click on a changed function shows its diff, and three named reviews from three worktrees share one window">
@@ -72,6 +75,39 @@ The agent works out the two sides with git and runs the command. You can run it 
 The command prints what the panel shows (files, symbols, line numbers), so the agent that ran
 it knows what you are looking at and can tell you where to start.
 
+## Ask where something is
+
+A review shows what changed. A highlight shows places in the code as it is, for a question about
+it:
+
+- "show me where we check the password"
+- "walk me through how a request reaches the window"
+- "point me to what Nicola's branch does with the cache"
+
+The agent reads the code, then names the places:
+
+    twin-review highlight --name "how login works" \
+        --about "A request is checked, then a session is made. You asked how login works." <<'EOF'
+    routes/login.js:12-40      the request arrives here
+    auth/password.js:8-31      the password is checked
+    auth/session.js:50-72      the session is created
+    EOF
+
+It is the same panel, so you read it the same way:
+
+- The whole tree, with the files that hold a place in blue and the number of them on each folder.
+  The levels and the "hide the rest" button work as in a review.
+- Under each file, its places, named by the function or class around the lines, with the agent's
+  words beside the name.
+- A click opens the file itself at the place. Its lines are tinted, with the note at the end of
+  the first one, for as long as the highlight is on show.
+- A highlight sits in the same list as the reviews, under its name.
+
+A place is `path`, `path:12` or `path:12-40`, then a few words. Give them as arguments or one per
+line on standard input; a line of `grep -n` reads as it is. A place that is not in the code is
+refused, with the reason: no such file, or a line past the file's end. `--at <ref>` highlights in
+a branch or a commit instead of the files on disk.
+
 ## Many reviews, one window
 
 Agents ask for many reviews, of many repositories and worktrees. They all arrive in a window you
@@ -121,6 +157,11 @@ classes under each file, and is opened by one command an agent can run.
 The changes are the same. A diff is one long text in the order of the files; Twin Review is the
 project's tree, opened as far as you want, with the diff of one function one click away.
 
+**Can it show me code that did not change?**
+Yes, with a highlight: `twin-review highlight path:12-40 "why this place matters"`. Ask the agent
+"show me where..." or "walk me through how...". The places open on the same tree as a review,
+and a click opens the file with those lines tinted. Nothing is compared.
+
 **Is it a pull-request tool?**
 No. It is for reading changes on your own machine, before or after they are committed. It does
 not comment, approve, or talk to GitHub or any other host.
@@ -158,6 +199,8 @@ Nothing. MIT licence, no account, no paid tier.
   The window loads the changes and answers in a file beside it. No link to click, no prompt.
 - Symbols come from the language server when the file on disk is the version under review, and
   from the built-in outline otherwise.
+- A highlight travels the same way, as a list of places instead of two sides. The window names
+  each place by the symbol around its lines.
 
 ## Update
 
@@ -167,7 +210,8 @@ skill to the latest version together. Then reload each open VS Code window once 
 
 The command and the extension must be of the same version. Since 0.4.0 they talk in a new way,
 so a new command gets no answer from a window still on 0.3: `twin-review` says "VS Code did not
-answer" until the window is reloaded.
+answer" until the window is reloaded. Highlights came with 0.6.0: a window still on 0.5 shows
+reviews as before, and `twin-review highlight` says that the window must be reloaded.
 
 ### For an agent asked to set this up
 

@@ -19,6 +19,12 @@ const registered = {};
 const contexts = {};
 const errors = [];
 const nothing = () => ({ dispose() {} });
+const editors = [];
+const editorOn = (uri, lines = 40) => ({
+  document: { uri }, painted: new Map(), visibleRanges: [{ start: { line: 0 }, end: { line: lines } }],
+  setDecorations(type, list) { this.painted.set(type, list); },
+  revealRange(range, how) { this.revealed = { from: range.start.line, to: range.end.line, how }; },
+});
 const vscodeStub = {
   SymbolKind: new Proxy({}, { get: (_, k) => k }),
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -28,14 +34,32 @@ const vscodeStub = {
   MarkdownString: class { constructor(value = '') { this.value = value; } },
   EventEmitter: Emitter,
   Position: class { constructor(l, c) { this.line = l; this.character = c; } },
-  Range: class { constructor(a, b) { this.start = a; this.end = b; } },
-  Uri: {
-    file: (p) => ({ scheme: 'file', path: p, fsPath: p, query: '' }),
-    from: (o) => ({ ...o, query: o.query || '' }),
+  Range: class {      // two positions, or the four numbers of them
+    constructor(a, b, c, d) {
+      const four = typeof a === 'number';
+      this.start = four ? { line: a, character: b } : a;
+      this.end = four ? { line: c, character: d } : b;
+    }
   },
+  Uri: {
+    file: (p) => ({ scheme: 'file', path: p, fsPath: p, query: '', toString: () => `file://${p}` }),
+    from: (o) => ({ ...o, query: o.query || '', toString: () => `${o.scheme}:${o.path}?${o.query || ''}` }),
+  },
+  OverviewRulerLane: { Full: 7 },
+  TextEditorRevealType: { InCenter: 'centre', AtTop: 'top' },
   env: { appRoot: '', appName: 'Stand-in' },
   window: {
     state: { focused: true },
+    // The editors on show. Each remembers what was painted on it and where it was scrolled.
+    visibleTextEditors: editors,
+    onDidChangeVisibleTextEditors: nothing,
+    createTextEditorDecorationType: (options) => ({ options, dispose() {} }),
+    showTextDocument: async (uri, options) => {
+      let editor = editors.find((e) => e.document.uri.toString() === uri.toString());
+      if (!editor) editors.push(editor = editorOn(uri));
+      editor.opened = options;
+      return editor;
+    },
     createTreeView: (id, options) => (views[id] = { provider: options.treeDataProvider }),
     registerFileDecorationProvider: (p) => { registered.decorations = p; return { dispose() {} }; },
     onDidChangeWindowState: nothing,
@@ -269,6 +293,145 @@ test('a description: read first above the tree, shown in the list, replaced with
   for (const not of [undefined, null, 12, ['a'], { text: 'a' }]) assert.strictEqual(door.about(not), '');
 });
 
+// What was painted on an editor: which lines, and the words put beside them.
+const painted = (editor) => [...editor.painted].flatMap(([type, list]) => list.map((d) => ({
+  whole: !!type.options.isWholeLine, from: d.range.start.line, to: d.range.end.line,
+  words: [d.hoverMessage && (d.hoverMessage.value || d.hoverMessage),
+          d.renderOptions && d.renderOptions.after && d.renderOptions.after.contentText].filter(Boolean).join(' '),
+})));
+const tinted = (editor) => painted(editor).filter((d) => d.whole).map((d) => [d.from, d.to]);
+
+const PLACES = [
+  { path: 'app/core/store.py', start: 2, end: 3, note: 'a row joins the others' },
+  { path: 'app/core/store.py', start: 6, end: 6 },
+  { path: 'app/new/fresh.py', note: 'where the limit is set' },
+];
+
+test('a highlight: the places an agent points at, on the same tree', async () => {
+  const repo = repoWithHistory();
+  const review = await window();
+  const stateFile = path.join(repo, 'state.json');
+  await review.load({ id: 'h', name: 'how a row is stored', about: 'A row goes through the store.', repo,
+    head: 'WORKING', headLabel: 'your files', places: PLACES, stateFile }, { focus: false });
+
+  // The whole tree of the files as they are, the places under their files, each with its note.
+  assert.deepStrictEqual(rows(), [
+    'app',
+    '  core',
+    '    keep.py [U]',
+    '    store.py [H]',
+    '      Store.add (a row joins the others)',
+    '      Store.read (line 6)',
+    '  new',
+    '    fresh.py [H]',
+    'docs [U]',
+    '  guide.md [U]',
+  ]);
+  assert.deepStrictEqual(listed(), ['> how a row is stored']);
+  assert.deepStrictEqual(changes().badge, { value: 2, tooltip: '2 files highlighted' });
+  assert.strictEqual(changes().message, 'how a row is stored  ·  A row goes through the store. (your files · 3 places in 2 files)');
+  assert.strictEqual(changes().title, 'Highlights');
+  assert.strictEqual(contexts['twinReview.highlight'], true);
+  assert.strictEqual(tip(review.on), `**how a row is stored**\n\nA row goes through the store.\n\n${repo}  \nyour files  \n3 places in 2 files`);
+
+  // Folders count what they hold, in a colour of the extension's own that a theme can set.
+  const app = review.getTreeItem(review.getChildren()[0]);
+  assert.strictEqual(app.resourceUri.query, 'dir:H:2');
+  assert.match(app.tooltip, /2 highlighted/);
+  const declared = require('../package.json').contributes.colors.map((c) => c.id);
+  const tag = registered.decorations.provideFileDecoration({ scheme: 'twinreview-tree', query: 'H' });
+  assert.ok(tag.badge && declared.includes(tag.color.id), JSON.stringify(tag));
+
+  // A file says how many places it holds, or what was said of it whole.
+  const file = (p) => review.getTreeItem(review.on.nodeOf.get(review.on.files.find((f) => f.path === p)));
+  assert.strictEqual(file('app/core/store.py').description, '2 places');
+  assert.strictEqual(file('app/new/fresh.py').description, 'where the limit is set');
+
+  // Nothing is compared in a highlight, so no row says that a file or a folder did not change.
+  const rest = review.getChildren(review.getChildren(review.getChildren()[0])[0])[0];        // app/core/keep.py
+  const docs = review.getChildren()[1];
+  assert.deepStrictEqual([review.getTreeItem(rest).tooltip, review.getTreeItem(docs).tooltip], ['app/core/keep.py', 'docs']);
+
+  // Hiding the rest leaves the highlighted files; a diff's filters never hide a highlight.
+  registered['twinReview.hideUnchanged']();
+  assert.deepStrictEqual(rows().filter((r) => !r.includes('(')), ['app', '  core', '    store.py [H]', '  new', '    fresh.py [H]']);
+  assert.match(changes().description, /highlighted only/);
+  registered['twinReview.onlyAdded']();
+  assert.strictEqual(rows().filter((r) => r.includes('[H]')).length, 2);
+  registered['twinReview.showEverything']();
+
+  // The answer to the CLI: the places as the panel names them.
+  const written = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.deepStrictEqual([written.places, written.head, written.error], [3, 'your files', null]);
+  assert.deepStrictEqual(written.files, [
+    { path: 'app/core/store.py', status: 'H', source: 'outline', symbols: [
+      { name: 'Store.add', kind: 'method', status: 'H', line: 2, end: 3, note: 'a row joins the others' },
+      { name: 'Store.read', kind: 'method', status: 'H', line: 6, end: 6 }] },
+    { path: 'app/new/fresh.py', status: 'H', source: 'outline', note: 'where the limit is set', symbols: [] },
+  ]);
+
+  // A request that names no place leaves no row, and says why.
+  await review.load({ id: 'x', name: 'nothing', repo, head: 'WORKING', headLabel: 'your files', places: [{ nope: 1 }] }, { focus: false });
+  assert.deepStrictEqual(listed(), ['> how a row is stored']);
+  assert.match(errors.pop(), /no place/);
+});
+
+test('a highlight: a click opens the file at the place, and its lines are tinted while it is on show', async () => {
+  const repo = repoWithHistory();
+  const review = await window();
+  editors.length = 0;
+  await review.load({ id: 'h', name: 'how a row is stored', repo, head: 'WORKING', headLabel: 'your files', places: PLACES }, { focus: false });
+  const store = review.on.files.find((f) => f.path === 'app/core/store.py');
+  const [add, read] = review.getChildren(review.on.nodeOf.get(store));
+  const click = async (node) => { const { command, arguments: args } = review.getTreeItem(node).command; await registered[command](...args); };
+
+  // A row's click: the file itself, not a diff, with the cursor on the place's first line.
+  await click(read);
+  const [editor] = editors;
+  assert.strictEqual(editor.document.uri.fsPath, path.join(repo, 'app/core/store.py'));
+  assert.strictEqual(editor.opened.selection.start.line, 5);
+  assert.deepStrictEqual(tinted(editor), [[1, 2], [5, 5]]);                    // every place of the file, not only the one clicked
+  assert.ok(painted(editor).some((d) => d.from === 1 && d.words.includes('a row joins the others')), JSON.stringify(painted(editor)));
+
+  // A place that fits the editor sits in its middle; a longer one starts at its top, so its first line is never off screen.
+  assert.deepStrictEqual(editor.revealed, { from: 5, to: 5, how: 'centre' });
+  editor.visibleRanges = [{ start: { line: 0 }, end: { line: 1 } }];
+  await click(add);
+  assert.deepStrictEqual(editor.revealed, { from: 1, to: 2, how: 'top' });
+
+  // The file's own row opens it at its first place.
+  editor.opened = null;
+  await click(review.on.nodeOf.get(store));
+  assert.strictEqual(editor.opened.selection.start.line, 1);
+
+  // Another review on show: the tint goes. Back on show: it returns. Closed: it goes for good.
+  await review.load({ id: 'd', name: 'the store reads', repo, base: 'HEAD~1', head: 'HEAD', baseLabel: 'HEAD~1', headLabel: 'HEAD' }, { focus: false });
+  assert.deepStrictEqual(tinted(editor), []);
+  assert.strictEqual(changes().title, 'Changes');
+  assert.strictEqual(contexts['twinReview.highlight'], false);
+  registered['twinReview.show'](review.reviews[1]);
+  assert.deepStrictEqual(tinted(editor), [[1, 2], [5, 5]]);
+  registered['twinReview.closeAll']();
+  assert.deepStrictEqual(tinted(editor), []);
+});
+
+test('a highlight in a commit: the tree and the files are that commit\'s', async () => {
+  const repo = repoWithHistory();
+  const review = await window();
+  editors.length = 0;
+  await review.load({ id: 'h', name: 'what was there', repo, head: 'HEAD~1', headLabel: 'HEAD~1',
+    places: [{ path: 'old/gone.py', start: 1, end: 2, note: 'removed since' }] }, { focus: false });
+  assert.deepStrictEqual(rows(), ['app/core [U]', '  keep.py [U]', '  store.py [U]', 'docs [U]', '  guide.md [U]', 'old', '  gone.py [H]', '    gone (removed since)']);
+  assert.strictEqual(changes().message, 'what was there  ·  HEAD~1  ·  1 place in 1 file');
+
+  const [gone] = review.on.files;
+  const { command, arguments: args } = review.getTreeItem(review.getChildren(review.on.nodeOf.get(gone))[0]).command;
+  await registered[command](...args);
+  const { uri } = editors[0].document;
+  assert.deepStrictEqual([uri.scheme, uri.path, JSON.parse(uri.query)], ['twinreview', '/old/gone.py', { repo, ref: 'HEAD~1' }]);
+  assert.deepStrictEqual(tinted(editors[0]), [[0, 1]]);
+});
+
 test('the door: a window that is open is asked, the repository\'s own first', () => {
   const at = (pid, folders, focusedAt) => {
     const dir = path.join(DOOR, String(pid));
@@ -294,10 +457,11 @@ test('the door: a window that is open is asked, the repository\'s own first', ()
   fs.rmSync(path.join(DOOR, String(process.ppid)), { recursive: true, force: true });
 });
 
-const cli = (args, env = {}) => new Promise((resolve) => {
-  execFile(process.execPath, [path.join(__dirname, '..', 'bin', 'twin-review.js'), ...args],
+const cli = (args, env = {}, piped = '') => new Promise((resolve) => {
+  const child = execFile(process.execPath, [path.join(__dirname, '..', 'bin', 'twin-review.js'), ...args],
     { encoding: 'utf8', env: { ...process.env, ...env } },
     (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+  child.stdin.end(piped);
 });
 
 test('the CLI: a named review reaches the window that is open, whatever it has open', async () => {
@@ -399,6 +563,91 @@ test('the CLI: a window from before descriptions shows the review, and the CLI s
   assert.match(out.stdout, /^Shown in VS Code \(Twin Review\) as "the store reads"/);
   assert.match(out.stderr, /without its description: its Twin Review is 0\.4\.0/);
   assert.deepStrictEqual(listed(), []);                                                    // this window was not the one asked
+});
+
+test('the CLI: highlight shows the places it is given, typed or piped', async () => {
+  const repo = repoWithHistory();
+  const review = await window();
+  const typed = await cli(['highlight', '-C', repo, '--name', 'how a row is stored', '--about', 'A row goes through the store.', '--no-open', '--json',
+    'app/core/store.py:2-3 a row joins the others', path.join(repo, 'app/new/fresh.py')]);
+  assert.strictEqual(typed.code, 0, typed.stderr);
+  const state = JSON.parse(typed.stdout);
+  assert.deepStrictEqual([state.name, state.about, state.head, state.places], ['how a row is stored', 'A row goes through the store.', 'your files', 2]);
+  assert.deepStrictEqual(state.files.map((f) => [f.path, ...f.symbols.map((s) => `${s.name}:${s.line}-${s.end} ${s.note}`)]),
+    [['app/core/store.py', 'Store.add:2-3 a row joins the others'], ['app/new/fresh.py']]);
+  assert.deepStrictEqual(listed(), ['> how a row is stored']);
+  assert.ok(rows().includes('      Store.add (a row joins the others)'), rows().join('\n'));
+  assert.strictEqual(review.on.request.repo, repo);
+
+  // Piped: one place a line, blank lines skipped, a line of `grep -n` read as it is. What the
+  // panel shows is printed for the agent: each place with the name the panel gave it.
+  const piped = await cli(['highlight', '-C', repo, '-n', 'what is returned', '--no-open'], {},
+    'app/core/store.py:3:        return [row]\n\napp/core/keep.py:2\n');
+  assert.strictEqual(piped.code, 0, piped.stderr);
+  assert.match(piped.stdout, /^Shown in VS Code \(Twin Review\) as "what is returned": 2 places in 2 files of your files\n/);
+  assert.match(piped.stdout, /\n  app\/core\/keep\.py\n +function keep +:2\n/);
+  assert.match(piped.stdout, /\n  app\/core\/store\.py\n +method Store\.add +:3 +return \[row\]\n/);
+  assert.deepStrictEqual(listed(), ['> what is returned', '  how a row is stored']);
+
+  // A path is read from the folder the command is given, or from the repository's root; a
+  // place that runs past the end of its file stops there.
+  const inside = await cli(['highlight', '-C', path.join(repo, 'app'), '-n', 'from a folder', '--no-open', '--json', 'core/keep.py:1-99', 'docs/guide.md']);
+  assert.strictEqual(inside.code, 0, inside.stderr);
+  const found = JSON.parse(inside.stdout).files;
+  assert.deepStrictEqual(found.map((f) => f.path), ['app/core/keep.py', 'docs/guide.md']);
+  assert.deepStrictEqual([found[0].symbols[0].name, found[0].symbols[0].line, found[0].symbols[0].end], ['keep', 1, 2]);
+
+  // --at: the places are in a commit, whatever the files on disk hold now.
+  const before = await cli(['highlight', '-C', repo, '--at', 'HEAD~1', '-n', 'what was there', '--no-open', '--json', 'old/gone.py:1-2 removed since']);
+  assert.strictEqual(before.code, 0, before.stderr);
+  const was = JSON.parse(before.stdout);
+  assert.deepStrictEqual([was.head, was.files[0].path, was.files[0].symbols[0].name], ['HEAD~1', 'old/gone.py', 'gone']);
+});
+
+test('the CLI: highlight refuses a place that is not there, and shows nothing', async () => {
+  const repo = repoWithHistory();
+  await window();
+  const refused = async (args, piped = '') => {
+    const out = await cli(['highlight', '-C', repo, '-n', 'wrong', '--no-open', ...args], {}, piped);
+    assert.strictEqual(out.code, 2, out.stdout + out.stderr);
+    return out.stderr;
+  };
+  assert.match(await refused(['app/core/keep.py:1', 'app/nowhere.py:3 a guess']), /app\/nowhere\.py: no such file in your files/);
+  assert.match(await refused(['app/core/keep.py:40']), /app\/core\/keep\.py:40.*the file has 2 lines/);
+  assert.match(await refused(['old/gone.py:1']), /old\/gone\.py: no such file in your files/);          // removed since: only --at finds it
+  assert.match(await refused(['--at', 'HEAD~1', 'app/new/fresh.py']), /app\/new\/fresh\.py: no such file in HEAD~1/);
+  assert.match(await refused(['app']), /app: no such file/);                                             // a folder is no place
+  assert.match(await refused(['/etc/hosts:1']), /outside the repository/);
+  assert.match(await refused(['app/core/keep.py:0']), /counted from 1/);
+  assert.match(await refused([]), /no place given/);
+  assert.deepStrictEqual(listed(), []);
+});
+
+test('the CLI: a window from before highlights is told apart, and the CLI says to reload it', async () => {
+  const repo = repoWithHistory();
+  await window();
+  // A window of 0.5, played by hand: it takes a highlight for a diff with no first side, and
+  // answers with the complaint that gives.
+  const old = path.join(DOOR, String(process.ppid));
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'window.json'), JSON.stringify({ pid: process.ppid, folders: [repo], focusedAt: 9e15 }));
+  let asked = null;
+  const answering = (async () => {
+    for (let i = 0; i < 400 && !asked; i++) {
+      [asked] = door.take(old);
+      if (!asked) await new Promise((r) => setTimeout(r, 25));
+    }
+    if (asked) door.writeJson(door.stateFile(old, asked.id), { id: asked.id, name: asked.name, error: 'The "args[6]" argument must be of type string.',
+      doneAt: new Date().toISOString(), extension: '0.5.0', head: asked.headLabel, files: [] });
+  })();
+  const out = await cli(['highlight', '-C', repo, '-n', 'how a row is stored', '--no-open', 'app/core/keep.py:1']);
+  await answering;
+  fs.rmSync(old, { recursive: true, force: true });
+  assert.deepStrictEqual(asked.places, [{ path: 'app/core/keep.py', start: 1, end: 1 }]);
+  assert.strictEqual(out.code, 3, out.stderr);
+  assert.match(out.stderr, /its Twin Review is 0\.5\.0, from before highlights/);
+  assert.doesNotMatch(out.stderr, /args\[6\]/);
+  assert.deepStrictEqual(listed(), []);
 });
 
 test('the CLI: with no window open and --no-open, it says so and starts nothing', async () => {

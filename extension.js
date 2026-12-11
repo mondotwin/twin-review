@@ -6,6 +6,7 @@ const g = require('./lib/git');
 const door = require('./lib/door');
 const sym = require('./lib/symbols');
 const tr = require('./lib/tree');
+const pl = require('./lib/places');
 
 const SCHEME = 'twinreview';
 const TREE = 'twinreview-tree';      // the rows' own scheme, so their tags never leak into the Explorer
@@ -27,15 +28,20 @@ const ICON = { class: 'symbol-class', function: 'symbol-function', method: 'symb
   field: 'symbol-field', property: 'symbol-property', key: 'symbol-key', section: 'symbol-string',
   type: 'symbol-type-parameter', lines: 'symbol-snippet' };
 const COLOR = { A: 'gitDecoration.addedResourceForeground', M: 'gitDecoration.modifiedResourceForeground',
-  D: 'gitDecoration.deletedResourceForeground', R: 'gitDecoration.renamedResourceForeground' };
+  D: 'gitDecoration.deletedResourceForeground', R: 'gitDecoration.renamedResourceForeground',
+  H: 'twinReview.highlightForeground' };          // a highlight's own colour (package.json), none of git's
 const TAG_COLOR = { ...COLOR, U: 'descriptionForeground' };
-const FILTER_WORD = { A: 'added', M: 'changed', D: 'removed', U: 'unchanged' };
+const FILTER_WORD = { A: 'added', M: 'changed', D: 'removed', H: 'highlighted', U: 'unchanged' };
 const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };
 const KEEP = 40;                     // reviews a window holds; the oldest goes when one more arrives
 const REPLACED = 'replaced by a later request for the same review';
 // Plain words inside a Markdown tooltip. Not MarkdownString.appendText: it makes every space a
 // non-breaking one, and a sentence then never wraps.
 const plain = (text) => String(text).replace(/[\\`*_{}[\]()#+\-.!~<>|&]/g, '\\$&');
+const some = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// What a review is of, in words: its two sides, or for a highlight the one side it points into.
+const sidesOf = (q) => (q.places ? q.headLabel : `${q.baseLabel} → ${q.headLabel}`);
+const END = Number.MAX_SAFE_INTEGER;      // past a line's last character: the editor stops at its end
 
 function sideUri(repo, ref, file) {
   if (ref === g.WORKING) return vscode.Uri.file(path.join(repo, file));
@@ -64,6 +70,19 @@ async function providerSymbols(uri, tries) {
   return null;
 }
 
+// A file's symbols as one side holds it: the language server's when the file on disk is that
+// side, the built-in outline otherwise.
+async function sideSymbols(repo, ref, file, text) {
+  if (await g.sameAsDisk(repo, ref, file)) {
+    const symbols = await providerSymbols(vscode.Uri.file(path.join(repo, file)), 2);
+    if (symbols) return { symbols, source: 'language server' };
+  }
+  const built = sym.outline(text, file);
+  if (built.length) return { symbols: built, source: 'outline' };
+  const symbols = ref === g.WORKING ? null : await providerSymbols(sideUri(repo, ref, file), 1);
+  return symbols ? { symbols, source: 'language server' } : { symbols: [], source: 'none' };
+}
+
 class Panel {
   constructor(context) {
     this.context = context;
@@ -82,12 +101,19 @@ class Panel {
       getChildren: (row) => (row ? [] : this.reviews),
       getTreeItem: (r) => this.reviewItem(r),
     } });
-    context.subscriptions.push(this.view, this.list, this._change, this._listed);
+    // The lines a highlight points at are tinted in the editor, their note at the end of the first.
+    this.tint = vscode.window.createTextEditorDecorationType({ isWholeLine: true,
+      backgroundColor: new vscode.ThemeColor('twinReview.highlightBackground'),
+      overviewRulerColor: new vscode.ThemeColor(COLOR.H), overviewRulerLane: vscode.OverviewRulerLane.Full });
+    this.said = vscode.window.createTextEditorDecorationType({
+      after: { color: new vscode.ThemeColor(COLOR.H), fontStyle: 'italic', margin: '0 0 0 3em' } });
+    context.subscriptions.push(this.view, this.list, this._change, this._listed, this.tint, this.said,
+      vscode.window.onDidChangeVisibleTextEditors(() => this.paint()));
   }
 
   // ---- loading
   async load(request, { focus = true } = {}) {
-    const name = request.name || `${request.baseLabel} → ${request.headLabel}`;
+    const name = request.name || sidesOf(request);
     request = { ...request, name, about: door.about(request.about) };
     // The same name in the same repository is the same review asked again: it keeps its place,
     // and takes the new request whole, description included.
@@ -104,7 +130,9 @@ class Panel {
     const { repo, base, head } = request;
     let files;
     try {
-      files = await g.listChanges(repo, base, head);
+      // What the tree marks: for a diff what git says differs, for a highlight what the request points at.
+      files = request.places ? pl.files(request.places) : await g.listChanges(repo, base, head);
+      if (request.places && !files.length) throw new Error('no place to show: the request names none');
     } catch (e) {
       this.writeState(request, [], e.message);
       this.close(r);
@@ -124,7 +152,7 @@ class Panel {
     const workers = Array.from({ length: 4 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {
         if (run !== r.run || !this.reviews.includes(r)) return;
-        try { await this.fillSymbols(request, f); } catch { f.symbols = []; f.source = 'none'; }
+        try { await (request.places ? this.fillPlaces(request, f) : this.fillSymbols(request, f)); } catch { f.symbols = []; f.source = 'none'; }
         if (run === r.run && this.on === r) this._change.fire(r.nodeOf.get(f));
       }
     });
@@ -138,20 +166,8 @@ class Panel {
     f.firstLine = hunks.length ? Math.max(0, (hunks[0].newCount ? hunks[0].newStart : hunks[0].newStart) - 1) : 0;
     if (f.status === 'D') { f.symbols = []; f.source = 'none'; return; }
     const text = await g.readSide(repo, head, f.path);
-    let symbols = null;
-    if (await g.sameAsDisk(repo, head, f.path)) {
-      symbols = await providerSymbols(vscode.Uri.file(path.join(repo, f.path)), 2);
-      if (symbols) f.source = 'language server';
-    }
-    if (!symbols) {
-      const built = sym.outline(text, f.path);
-      if (built.length) { symbols = built; f.source = 'outline'; }
-    }
-    if (!symbols && head !== g.WORKING) {
-      symbols = await providerSymbols(sideUri(repo, head, f.path), 1);
-      if (symbols) f.source = 'language server';
-    }
-    if (!symbols) { symbols = []; f.source = 'none'; }
+    const { symbols, source } = await sideSymbols(repo, head, f.path, text);
+    f.source = source;
     if (f.status === 'A') { f.symbols = sym.changedSymbols(symbols, hunks, text, { newFile: true }); return; }
     const oldText = await g.readSide(repo, base, f.oldPath || f.path);
     const oldOutline = sym.outline(oldText, f.oldPath || f.path);
@@ -163,6 +179,15 @@ class Panel {
     f.symbols = out;
   }
 
+  // A highlighted file's rows: its places, each named by the symbol around it.
+  async fillPlaces(request, f) {
+    const { repo, head } = request;
+    const text = await g.readSide(repo, head, f.path);
+    const { symbols, source } = await sideSymbols(repo, head, f.path, text);
+    f.source = source;
+    f.symbols = pl.rows(f.places, symbols, text);
+  }
+
   // The answer to the CLI that asked: what the panel shows, or why it shows nothing.
   writeState(q, files, error) {
     if (!q.stateFile) return;
@@ -170,8 +195,11 @@ class Panel {
       id: q.id, name: q.name, ...(q.about && { about: q.about }), error: error || null, doneAt: new Date().toISOString(),
       extension: this.context.extension.packageJSON.version,
       base: q.baseLabel, head: q.headLabel,
+      ...(q.places && { places: pl.count(files) }),        // a window from before highlights says none
       files: files.map((f) => ({ path: f.path, status: f.status, adds: f.adds, dels: f.dels,
-        source: f.source, symbols: (f.symbols || []).map((s) => ({ name: s.name, kind: s.kind, status: s.status, line: s.line + 1 })) })),
+        source: f.source, ...(f.note && { note: f.note }),
+        symbols: (f.symbols || []).map((s) => ({ name: s.name, kind: s.kind, status: s.status, line: s.line + 1,
+          ...(s.status === 'H' && { end: s.end + 1 }), ...(s.note && { note: s.note }) })) })),
     };
     try { door.writeJson(q.stateFile, state); } catch { /* the review is on screen either way */ }
   }
@@ -179,9 +207,13 @@ class Panel {
   // ---- the reviews: one on show, the others a click away
   show(r, { focus = false } = {}) {
     this.on = r || null;
-    this.view.badge = r && r.files.length ? { value: r.files.length, tooltip: `${r.files.length} files changed` } : undefined;
+    const lit = !!(r && r.request.places);
+    this.view.title = lit ? 'Highlights' : 'Changes';
+    this.view.badge = r && r.files.length ? { value: r.files.length, tooltip: `${r.files.length} files ${lit ? 'highlighted' : 'changed'}` } : undefined;
     vscode.commands.executeCommand('setContext', 'twinReview.some', this.reviews.length > 0);
+    vscode.commands.executeCommand('setContext', 'twinReview.highlight', lit);
     this.describe();
+    this.paint();
     this._change.fire();
     this._listed.fire();
     if (r && focus) vscode.commands.executeCommand('twinReview.changes.focus');
@@ -202,13 +234,14 @@ class Panel {
   // What a review holds, in words.
   summary(r) {
     const n = r.tree.root.n;
+    if (r.request.places) return !r.loaded ? 'reading the files' : `${some(pl.count(r.files), 'place')} in ${some(r.files.length, 'file')}`;
     return !r.loaded ? 'reading the two sides' : !r.files.length ? 'no difference between the two sides'
       : `${n.A} added · ${n.M} changed · ${n.D} removed`;
   }
 
   reviewItem(r) {
     const q = r.request;
-    const sides = `${q.baseLabel} → ${q.headLabel}`;
+    const sides = sidesOf(q);
     const item = new vscode.TreeItem(q.name, vscode.TreeItemCollapsibleState.None);
     item.id = `review:${q.id}:${r.run}`;
     item.description = path.basename(q.repo);          // the repository or worktree it is of
@@ -227,20 +260,27 @@ class Panel {
     const r = this.on;
     if (!r) { this.view.description = undefined; this.view.message = undefined; return; }
     const on = tr.ALL.filter((c) => this.filter.includes(c));
-    const only = on.length === tr.ALL.length ? '' : `${on.map((c) => FILTER_WORD[c]).join(', ') || 'nothing'} only  ·  `;
+    const only = r.request.places ? (this.filter.includes('U') ? '' : 'highlighted only  ·  ')
+      : on.length === tr.ALL.length ? '' : `${on.map((c) => FILTER_WORD[c]).join(', ') || 'nothing'} only  ·  `;
     this.view.description = `${only}${r.level >= 99 ? 'all levels' : 'level ' + r.level}`;
     // The line above the tree: the review's name, its two sides, what changed. The header has
     // no room for a name beside its buttons.
     const q = r.request;
-    const sides = `${q.baseLabel} → ${q.headLabel}`;
+    const sides = sidesOf(q);
     const named = q.name !== sides && q.name;
-    const what = r.loaded && r.files.length && !tr.shown(r.tree.root, this.filter) ? 'nothing matches the filter' : this.summary(r);
+    const what = r.loaded && r.files.length && !tr.shown(r.tree.root, this.cats) ? 'nothing matches the filter' : this.summary(r);
     // With a description, the person reads the name and what the review is about first; the two
     // sides and the counts close the paragraph, in brackets. The message is one plain string
     // that VS Code wraps: it keeps no line break and takes no style.
     this.view.message = q.about
       ? `${[named, q.about].filter(Boolean).join('  ·  ')} (${sides} · ${what})`
       : [named, sides, what].filter(Boolean).join('  ·  ');
+  }
+
+  // The categories on show. A diff's filter names what changed; a highlight shows its places
+  // whatever that filter says, with the rest of the tree or without it.
+  get cats() {
+    return this.on && this.on.request.places ? (this.filter.includes('U') ? ['H', 'U'] : ['H']) : this.filter;
   }
 
   setFilter(filter) {
@@ -274,7 +314,7 @@ class Panel {
   getChildren(node) {
     if (!this.on) return [];
     if (!node || node.type === 'dir') {
-      const list = tr.children(node || this.on.tree.root, this.filter);
+      const list = tr.children(node || this.on.tree.root, this.cats);
       for (const child of list) child.depth = node ? node.depth + 1 : 1;
       return list;
     }
@@ -286,18 +326,19 @@ class Panel {
     // Another review, load, filter or level gives every row a new id, so VS Code takes the fold state from here.
     const key = `${this.on.request.id}:${this.on.run}:${this.filter.join('')}:${this.level}`;
     const open = (node.depth || 1) < this.level;
+    const lit = !!this.on.request.places;       // a highlight compares nothing: its other rows are not "unchanged"
     if (node.type === 'dir') {
-      const changed = node.n.A + node.n.M + node.n.D;
+      const changed = node.n.A + node.n.M + node.n.D + node.n.H;
       const item = new vscode.TreeItem(node.label,
         changed && open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
       item.id = `${key}:d:${node.path}`;
       item.iconPath = vscode.ThemeIcon.Folder;
-      // The folder's colour says what it holds: only new files, only removed ones, or changes.
-      const colour = !changed ? 'U' : node.n.A === changed ? 'A' : node.n.D === changed ? 'D' : 'M';
+      // The folder's colour says what it holds: only new files, only removed ones, changes, or highlights.
+      const colour = !changed ? 'U' : node.n.H === changed ? 'H' : node.n.A === changed ? 'A' : node.n.D === changed ? 'D' : 'M';
       item.resourceUri = vscode.Uri.from({ scheme: TREE, path: '/' + node.path, query: changed ? `dir:${colour}:${changed}` : 'U' });
       item.tooltip = changed
-        ? `${node.path}\n` + [node.n.A && `${node.n.A} added`, node.n.M && `${node.n.M} changed`, node.n.D && `${node.n.D} removed`].filter(Boolean).join(' · ')
-        : `${node.path}\nnothing changed here`;
+        ? `${node.path}\n` + [node.n.A && `${node.n.A} added`, node.n.M && `${node.n.M} changed`, node.n.D && `${node.n.D} removed`, node.n.H && `${node.n.H} highlighted`].filter(Boolean).join(' · ')
+        : lit ? node.path : `${node.path}\nnothing changed here`;
       return item;
     }
     if (node.type === 'file') {
@@ -308,9 +349,17 @@ class Panel {
       item.id = `${key}:f:${f.path}`;
       item.resourceUri = vscode.Uri.from({ scheme: TREE, path: '/' + f.path, query: node.cat });
       if (node.cat === 'U') {
-        item.tooltip = `${f.path}\nunchanged`;
+        item.tooltip = lit ? f.path : `${f.path}\nunchanged`;
         item.contextValue = 'file';
         item.command = { command: 'twinReview.openUnchanged', title: 'Open', arguments: [f] };
+        return item;
+      }
+      if (node.cat === 'H') {
+        // What was said of the file whole, or how many places it holds; the rows under it say the rest.
+        item.description = f.note || some(pl.count([f]), 'place');
+        item.tooltip = [f.path, f.note, f.source && f.source !== 'none' && `symbols from: ${f.source}`].filter(Boolean).join('\n');
+        item.contextValue = 'file';
+        item.command = { command: 'twinReview.openPlace', title: 'Open', arguments: [f] };
         return item;
       }
       const counts = f.binary ? 'binary' : `+${f.adds} −${f.dels}`;
@@ -323,6 +372,13 @@ class Panel {
     const s = node.symbol;
     const item = new vscode.TreeItem(s.name, vscode.TreeItemCollapsibleState.None);
     item.iconPath = new vscode.ThemeIcon(ICON[s.kind] || 'symbol-misc', new vscode.ThemeColor(COLOR[s.status] || COLOR.M));
+    if (s.status === 'H') {
+      const lines = s.start === s.end ? `line ${s.start + 1}` : `lines ${s.start + 1}-${s.end + 1}`;
+      item.description = s.note || lines;
+      item.tooltip = [`${s.kind === 'lines' ? '' : s.kind + ' '}${s.name}: ${lines}`, s.note].filter(Boolean).join('\n');
+      item.command = { command: 'twinReview.openPlace', title: 'Open', arguments: [node.file, s] };
+      return item;
+    }
     item.description = WORD[s.status];
     item.tooltip = `${s.kind} ${s.name}: ${WORD[s.status]} (line ${s.line + 1})`;
     item.command = { command: 'twinReview.openDiff', title: 'Open diff', arguments: [node.file, s.line] };
@@ -333,6 +389,38 @@ class Panel {
     if (!this.on) return;
     const { repo, head } = this.on.request;
     await vscode.commands.executeCommand('vscode.open', sideUri(repo, head, f.path), { preview: true });
+  }
+
+  // ---- highlights: a click opens the file itself at the place; its lines are tinted while the review is on show
+  async openPlace(f, row) {
+    if (!this.on) return;
+    const { repo, head } = this.on.request;
+    const uri = sideUri(repo, head, f.path);
+    // A file named whole, of any kind, opens as VS Code opens it.
+    if (!row && !f.places.length) return vscode.commands.executeCommand('vscode.open', uri, { preview: true });
+    // A row opens at its place; the file's own row, at its first.
+    const [s, e] = row ? [row.start, row.end] : [f.places[0].start - 1, f.places[0].end - 1];
+    const at = new vscode.Position(s, 0);
+    const editor = await vscode.window.showTextDocument(uri, { preview: true, selection: new vscode.Range(at, at) });
+    // A place that fits the editor sits in its middle; a longer one starts at its top, so its first line is on screen.
+    const seen = editor.visibleRanges[0];
+    const fits = !seen || e - s + 2 < seen.end.line - seen.start.line;
+    editor.revealRange(new vscode.Range(s, 0, e, 0), fits ? vscode.TextEditorRevealType.InCenter : vscode.TextEditorRevealType.AtTop);
+    this.paint();
+  }
+
+  // Every editor on show that holds a file of the highlight on show has its places tinted; every other has none.
+  paint() {
+    const r = this.on;
+    const lit = new Map();
+    if (r && r.request.places) for (const f of r.files) lit.set(sideUri(r.request.repo, r.request.head, f.path).toString(), f.places);
+    for (const editor of vscode.window.visibleTextEditors) {
+      const places = lit.get(editor.document.uri.toString()) || [];
+      editor.setDecorations(this.tint, places.map((p) => ({ range: new vscode.Range(p.start - 1, 0, p.end - 1, 0),
+        ...(p.note && { hoverMessage: new vscode.MarkdownString(plain(p.note)) }) })));
+      editor.setDecorations(this.said, places.filter((p) => p.note).map((p) => ({
+        range: new vscode.Range(p.start - 1, END, p.start - 1, END), renderOptions: { after: { contentText: p.note } } })));
+    }
   }
 
   // ---- diffs
@@ -358,7 +446,7 @@ class Panel {
   }
 
   async openAll() {
-    if (!this.on || !this.on.files.length) return;
+    if (!this.on || this.on.request.places || !this.on.files.length) return;     // a highlight has no diff to open
     const q = this.on.request;
     const list = this.on.files.filter((f) => !f.binary).map((f) => {
       const [left, right] = this.sides(f);
@@ -407,10 +495,11 @@ async function activate(context) {
       if (c === 'U') return { color: new vscode.ThemeColor(TAG_COLOR.U) };
       if (c.startsWith('dir:')) {
         const [, colour, count] = c.split(':');
-        return { badge: Number(count) > 99 ? '●' : count, tooltip: `${count} file(s) ${colour === 'A' ? 'added' : colour === 'D' ? 'removed' : 'changed'} in here`,
+        return { badge: Number(count) > 99 ? '●' : count, tooltip: `${count} file(s) ${colour === 'A' ? 'added' : colour === 'D' ? 'removed' : colour === 'H' ? 'highlighted' : 'changed'} in here`,
                  color: new vscode.ThemeColor(TAG_COLOR[colour]) };
       }
-      return { badge: c, tooltip: FILTER_WORD[c], color: new vscode.ThemeColor(TAG_COLOR[c]) };
+      // A highlight is no state of git's: a dot where a diff has a letter.
+      return { badge: c === 'H' ? '●' : c, tooltip: FILTER_WORD[c], color: new vscode.ThemeColor(TAG_COLOR[c]) };
     },
   }));
 
@@ -439,6 +528,7 @@ async function activate(context) {
 
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
   reg('twinReview.openDiff', (f, line) => panel.openDiff(f, line));
+  reg('twinReview.openPlace', (f, row) => panel.openPlace(f, row));
   reg('twinReview.openAll', () => panel.openAll());
   reg('twinReview.openUnchanged', (f) => panel.openUnchanged(f));
   reg('twinReview.filter', () => panel.pickFilter());

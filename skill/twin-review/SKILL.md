@@ -1,6 +1,6 @@
 ---
 name: twin-review
-description: Use when the user asks to see, show or review changes in VS Code: "show me your changes", "show me exactly your differences", "let me review what you did", "open the diff of this branch", "show me that commit". Opens the Twin Review panel (file tree, changed symbols, diffs on click) with the `twin-review` command.
+description: Use when the user asks to see, show or review changes in VS Code ("show me your changes", "show me exactly your differences", "let me review what you did", "open the diff of this branch", "show me that commit"), or asks to be shown where something is in the code or how a part of it works ("show me where we check the password", "walk me through how login works", "point me to the code that does X", "highlight it"). Opens the Twin Review panel (file tree, changed or highlighted symbols, the diff or the lines on click) with the `twin-review` command.
 ---
 
 # Twin Review
@@ -50,6 +50,43 @@ Rules:
   two or three lines what to look at first; do not paste it back whole.
 - If it fails with "VS Code did not answer", say so and give its message; do not fall back to
   pasting a diff unless the user asks.
+
+## Highlights: places in the code, not changes
+
+When the user asks where something is or how a part of the code works, and asks to be shown,
+answer in the chat and put the places in the panel with `twin-review highlight`. Nothing is
+compared: the tree shows the code as it is, with the files and functions you point at in blue,
+and a click opens the file with those lines tinted.
+
+    twin-review highlight --name "how login works" \
+        --about "A request is checked, then a session is made. You asked how login works." <<'EOF'
+    routes/login.js:12-40      the request arrives here
+    auth/password.js:8-31      the password is checked
+    auth/session.js:50-72      the session is created
+    EOF
+
+- Read the code first. Give only places you have opened, with the line numbers you saw: the
+  command refuses a file that is not there and a line past the end of its file.
+- A place is `path:12-40`, `path:12` or `path` (the whole file), then a few words. One per line
+  on standard input, or one per argument. Paths are read from the current directory or from the
+  repository's root; `-C <dir>` names another repository.
+- Give the whole function, class or block you mean, from its first line to its last, or the few
+  lines inside it that matter. Name a whole file only when the file itself is the answer.
+- Five to fifteen places answer most questions. Leave out what the user does not need to open.
+- The words after a place say what it does in your answer ("the password is checked"), in the
+  language the user writes in. Not the function's name: the panel finds and shows it.
+- `--name` is the question in a few words; `--about` is the answer in one or two sentences, then
+  what the user asked. The rules for names above hold here too.
+- The panel lists the places in the order of the file tree. The order of the story (first this,
+  then that) goes in your answer in the chat, with the names the command printed.
+- `--at <ref>` points into a branch or a commit that is not checked out: "how does Nicola's
+  branch cache the answers" is `twin-review highlight --at nicola/cache ...`.
+- When the user asked only a question and your answer names places in several files, offer the
+  highlight in one line; open it unasked only if they have asked for that before.
+- For what changed, use a review, not a highlight.
+- If it fails with "from before highlights", the window runs an older Twin Review: say so, and
+  that the window needs "Developer: Reload Window" (and the installer first, if the extension
+  itself is old).
 - If the command is not found, it is not installed on this machine: say so and offer to install
   it with `curl -fsSL https://raw.githubusercontent.com/mondotwin/twin-review/main/install.sh | bash`.
   Do not install it without being asked.

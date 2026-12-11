@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 'use strict';
-// twin-review: show a set of changes in VS Code's Twin Review panel.
-// It resolves the two sides with git, asks a VS Code window that is already open to show them
-// (lib/door.js), and waits for the window to say what it showed.
+// twin-review: show a set of changes, or places in the code, in VS Code's Twin Review panel.
+// It resolves the two sides with git (or checks the places against their one side), asks a VS
+// Code window that is already open to show them (lib/door.js), and waits for the window to say
+// what it showed.
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 const g = require('../lib/git');
 const door = require('../lib/door');
+const pl = require('../lib/places');
 
 const USAGE = `usage: twin-review [what] [options]
 
@@ -19,12 +21,25 @@ const USAGE = `usage: twin-review [what] [options]
   twin-review --staged        HEAD against what is staged
   twin-review mark            remember this moment (run at the start of a piece of work)
   twin-review --since-mark    the mark against your files
+  twin-review highlight <place>...
+                              places in the code as it is: nothing is compared
+
+highlight points at code for a question about it ("where do we do X", "how does Y work").
+A place is a file, a line of it or a run of lines, then a few words on it:
+    path    path:12    path:12-40    "path:12-40 why this place matters"
+One place per argument, or one per line on standard input:
+    twin-review highlight -n "how login works" -a "..." <<'EOF'
+    routes/login.js:12-40     the request arrives here
+    auth/session.js:50-72     the session is created
+    EOF
+A place that is not in the code is refused: no such file, or a line past the file's end.
 
 options:
   -n, --name <words>   the review's name in the panel's list: a few words that say what it is
   -a, --about <text>   one or two sentences shown above the tree: what these changes are and
                        why the person is shown them
   -C <dir>             the repository (default: the current directory)
+  --at <ref>           with highlight: the places are in that commit or branch, not in your files
   --json               print what the panel shows as JSON
   --no-wait            do not wait for the symbols to be read
   --no-open            never start or focus VS Code
@@ -54,6 +69,60 @@ function resolve(repo, ref) {
 const short = (repo, sha) => sh(repo, ['rev-parse', '--short', sha]);
 // How a side is called in the panel: as it was typed, a full commit id cut to git's short form.
 const label = (repo, ref) => (/^[0-9a-f]{40}$/.test(ref) ? short(repo, ref) : ref);
+const some = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+
+// The places of a highlight, typed or piped, checked against the side they are in. A place
+// that is not there is refused here, so the panel never points at nothing.
+function readPlaces(repo, dir, head, headLabel, typed) {
+  let lines = typed;
+  if (!lines.length && !process.stdin.isTTY) lines = fs.readFileSync(0, 'utf8').split('\n');
+  lines = lines.map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) fail('no place given: `twin-review highlight path:12-40 ...`, or one place per line on standard input', 2);
+
+  // A file's text on that side, or null when the side holds no such file.
+  const texts = new Map();
+  const text = (rel) => {
+    if (!texts.has(rel)) {
+      let t = null;
+      try {
+        const file = path.join(repo, rel);
+        if (head !== g.WORKING) t = execFileSync('git', ['-C', repo, 'cat-file', 'blob', `${head}:${rel}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
+        else if (fs.statSync(file).isFile()) t = fs.readFileSync(file, 'utf8');
+      } catch { /* not there */ }
+      texts.set(rel, t);
+    }
+    return texts.get(rel);
+  };
+  // A name as typed is read from the folder the command was given, then from the repository's root.
+  const from = real(dir);
+  const within = (abs) => {
+    const rel = path.relative(repo, abs);
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null;
+  };
+  const locate = (name) => {
+    const rels = (path.isAbsolute(name) ? [real(name)] : [path.resolve(from, name), path.resolve(repo, name)]).map(within).filter(Boolean);
+    return { inside: rels.length > 0, typed: rels[0], rel: rels.find((r) => text(r) !== null) || null };
+  };
+
+  return lines.map((line) => {
+    let p;
+    try { p = pl.parse(line, (name) => !!locate(name).rel); } catch (e) { fail(e.message, 2); }
+    const at = locate(p.path);
+    if (!at.inside) fail(`${p.path} is outside the repository ${repo}`, 2);
+    if (!at.rel) fail(`${at.typed}: no such file in ${headLabel}`, 2);
+    const place = { path: at.rel };
+    if (p.start) {
+      const t = text(at.rel);
+      const n = t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0;
+      if (p.start > n) fail(`${at.rel}:${p.start} is past its end: the file has ${some(n, 'line')} in ${headLabel}`, 2);
+      place.start = p.start;
+      place.end = Math.min(p.end, n);
+    }
+    if (p.note) place.note = p.note;
+    return place;
+  });
+}
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -71,6 +140,7 @@ async function main() {
     else if (a === '--no-open') opt.open = false;
     else if (a === '--staged') opt.staged = true;
     else if (a === '--since-mark') opt.sinceMark = true;
+    else if (a === '--at') opt.at = argv[++i];
     else if (a.startsWith('-')) fail(`unknown option ${a}\n\n${USAGE}`, 2);
     else words.push(a);
   }
@@ -89,8 +159,12 @@ async function main() {
     return;
   }
 
-  let base, head = g.WORKING, baseLabel, headLabel = 'your files';
-  if (opt.commit) {
+  let base, head = g.WORKING, baseLabel, headLabel = 'your files', places = null;
+  if (opt.at && words[0] !== 'highlight') fail('--at goes with highlight: `twin-review highlight --at <ref> path:12-40`', 2);
+  if (words[0] === 'highlight') {
+    if (opt.at) { head = resolve(repo, opt.at); headLabel = label(repo, opt.at); }
+    places = readPlaces(repo, opt.dir, head, headLabel, words.slice(1));
+  } else if (opt.commit) {
     head = resolve(repo, opt.commit); base = resolve(repo, `${head}^`);
     baseLabel = `${short(repo, head)}^`; headLabel = short(repo, head);
   } else if (opt.staged) {
@@ -112,13 +186,17 @@ async function main() {
   }
 
   const id = `${Date.now()}-${process.pid}`;
-  const name = (opt.name || '').replace(/\s+/g, ' ').trim().slice(0, 60) || `${baseLabel} → ${headLabel}`;
+  // What the review is of, in words: its two sides, or the places and the one side they are in.
+  const sides = places ? `${some(places.length, 'place')} in ${headLabel}` : `${baseLabel} → ${headLabel}`;
+  const name = (opt.name || '').replace(/\s+/g, ' ').trim().slice(0, 60) || sides;
   // The description travels only when there is one: a request without it is the request of 0.4.
   const about = door.about(opt.about);
   if (about.length < (opt.about || '').replace(/\s+/g, ' ').trim().length) {
     note(`the description was cut to ${door.ABOUT} characters: one or two sentences are enough`);
   }
-  const request = { id, name, repo, base, head, baseLabel, headLabel, ...(about && { about }) };
+  // A highlight travels as its places and the side they are in; it has no first side.
+  const request = places ? { id, name, repo, head, headLabel, ...(about && { about }), places }
+    : { id, name, repo, base, head, baseLabel, headLabel, ...(about && { about }) };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const run = (command, args) => {
@@ -168,11 +246,17 @@ async function main() {
     if (win.target) run(win.cli || 'code', [win.target]);
     else if (process.platform === 'darwin' && win.app) run('open', ['-a', win.app]);
   }
-  if (!opt.wait) { process.stdout.write(`requested: ${name} (${baseLabel} → ${headLabel})\n`); return; }
+  if (!opt.wait) { process.stdout.write(`requested: ${name} (${sides})\n`); return; }
 
   state = await answered(win, 180000, (s) => s.doneAt);
   if (!state) fail('VS Code shows the review but has not finished reading its symbols.', 3);
   door.done(win, id);
+  // A window still on the code of 0.5 takes a highlight for a diff with no first side, and
+  // answers with an error of its own that says nothing of why.
+  if (places && state.places === undefined) {
+    fail(`the window did not show the highlight: its Twin Review is ${state.extension}, from before highlights. ` +
+      'Reload the window ("Developer: Reload Window") and ask again.', 3);
+  }
   if (state.error) fail(state.error, 1);
   // A window still on the code of 0.4 shows the review and ignores the description.
   if (about && !state.about) {
@@ -180,6 +264,19 @@ async function main() {
       'Reload the window ("Developer: Reload Window") and ask again.');
   }
   if (opt.json) { process.stdout.write(JSON.stringify(state, null, 1) + '\n'); return; }
+
+  if (places) {
+    // Each place with the name the panel gave it: the function or class around its lines.
+    const out = [`Shown in VS Code (Twin Review) as "${state.name}": ${some(state.places, 'place')} in ${some(state.files.length, 'file')} of ${state.head}`];
+    for (const f of state.files) {
+      out.push(`  ${f.path}${f.note ? `  ${f.note}` : ''}`);
+      for (const s of f.symbols) {
+        out.push(`      ${s.kind === 'lines' ? '' : s.kind + ' '}${s.name}  :${s.line}${s.end > s.line ? `-${s.end}` : ''}${s.note ? `  ${s.note}` : ''}`);
+      }
+    }
+    process.stdout.write(out.join('\n') + '\n');
+    return;
+  }
 
   const WORD = { A: 'added', M: 'changed', D: 'removed', R: 'renamed', C: 'copied' };
   const out = [`Shown in VS Code (Twin Review) as "${state.name}": ${state.base} → ${state.head}, ${state.files.length} file(s)`];

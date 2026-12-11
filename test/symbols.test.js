@@ -118,12 +118,23 @@ test('the whole tree: counts per folder, filters, single-folder chains as one ro
   const row = (n) => (n.type === 'dir' ? `${n.label}/` : `${n.name}:${n.cat}`);
   assert.deepStrictEqual(children(root, ALL).map(row), ['a/', 'gone/', 'top.md:U']);
   const a = root.dirs.get('a');
-  assert.deepStrictEqual(a.n, { A: 1, M: 1, D: 0, U: 2 });
+  assert.deepStrictEqual(a.n, { A: 1, M: 1, D: 0, H: 0, U: 2 });
   assert.deepStrictEqual(children(a, ALL).map(row), ['b/c/', 'new.py:A', 'z.py:U']);
   assert.deepStrictEqual(children(root, ['A']).map(row), ['a/']);
   assert.deepStrictEqual(children(a, ['A']).map(row), ['new.py:A']);
   assert.deepStrictEqual(children(root, ['M']).map(row), ['a/b/c/']);
   assert.deepStrictEqual(children(root, ['A', 'M', 'D']).map(row), ['a/', 'gone/']);
+});
+
+test('the whole tree: highlighted files are a category of their own, beside what did not change', () => {
+  const { buildTree, children } = require('../lib/tree');
+  const { root } = buildTree(['a/x.py', 'a/y.py', 'top.md'], [{ path: 'a/x.py', status: 'H' }, { path: 'notes/new.md', status: 'H' }]);
+  const row = (n) => (n.type === 'dir' ? `${n.label}/` : `${n.name}:${n.cat}`);
+  assert.deepStrictEqual(root.n, { A: 0, M: 0, D: 0, H: 2, U: 2 });
+  assert.deepStrictEqual(children(root, ['H']).map(row), ['a/', 'notes/']);
+  assert.deepStrictEqual(children(root.dirs.get('a'), ['H']).map(row), ['x.py:H']);
+  assert.deepStrictEqual(children(root, ['H', 'U']).map(row), ['a/', 'notes/', 'top.md:U']);
+  assert.deepStrictEqual(children(root, ['A', 'M', 'D', 'U']).map(row), ['a/', 'top.md:U']);      // a diff's filter names no highlight
 });
 
 test('a removed import is the imports row; removed comments are no row', () => {

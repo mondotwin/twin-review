@@ -1,8 +1,8 @@
 {
   "name": "twin-review",
   "displayName": "Twin Review",
-  "description": "See what your coding agent changed: the file tree, the functions that changed in each file, and the diff on click. Opened by a command an agent can run.",
-  "version": "0.5.0",
+  "description": "See what your coding agent changed, and what it points at when you ask about the code: the file tree, the functions under each file, the diff or the lines on click. Opened by a command an agent can run.",
+  "version": "0.6.0",
   "publisher": "mondotwin",
   "engines": {
     "vscode": "^1.85.0",
@@ -57,7 +57,29 @@
     "viewsWelcome": [
       {
         "view": "twinReview.changes",
-        "contents": "No review loaded.\n\nRun `twin-review` in a terminal, in any repository, or ask your agent to show its changes.\n\n[Compare...](command:twinReview.compare)"
+        "contents": "No review loaded.\n\nRun `twin-review` in a terminal, in any repository, or ask your agent to show its changes, or where something is in the code.\n\n[Compare...](command:twinReview.compare)"
+      }
+    ],
+    "colors": [
+      {
+        "id": "twinReview.highlightForeground",
+        "description": "Twin Review: a highlighted file, folder or place in the tree, and the note beside highlighted lines in the editor.",
+        "defaults": {
+          "dark": "#4daafc",
+          "light": "#0b69c7",
+          "highContrast": "#6fc3ff",
+          "highContrastLight": "#0550ae"
+        }
+      },
+      {
+        "id": "twinReview.highlightBackground",
+        "description": "Twin Review: the background of the lines a highlight points at, in the editor.",
+        "defaults": {
+          "dark": "#4daafc26",
+          "light": "#0b69c71f",
+          "highContrast": "#4daafc40",
+          "highContrastLight": "#0550ae26"
+        }
       }
     ],
     "commands": [
@@ -197,7 +219,7 @@
         },
         {
           "command": "twinReview.onlyAdded",
-          "when": "view == twinReview.changes",
+          "when": "view == twinReview.changes && !twinReview.highlight",
           "group": "navigation@7"
         },
         {
@@ -207,17 +229,17 @@
         },
         {
           "command": "twinReview.filter",
-          "when": "view == twinReview.changes",
+          "when": "view == twinReview.changes && !twinReview.highlight",
           "group": "2_filter@1"
         },
         {
           "command": "twinReview.showEverything",
-          "when": "view == twinReview.changes",
+          "when": "view == twinReview.changes && !twinReview.highlight",
           "group": "2_filter@2"
         },
         {
           "command": "twinReview.openAll",
-          "when": "view == twinReview.changes",
+          "when": "view == twinReview.changes && !twinReview.highlight",
           "group": "3_review@1"
         },
         {
